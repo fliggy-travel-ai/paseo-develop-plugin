@@ -135,6 +135,10 @@ Mac mini 和 MacBook 各自保存设置、令牌和订阅。每台机器只向�
 
 可选模块自动整理带需求单号的主会话，并按 Claude 实时额度计算可承接数。额度用尽时，可在已核实的 Claude 账号之间迁移主会话；点名账号的会话保留原账号并报告异常。收尾、容量和迁移事件发送到现有总控 webhook。模块默认关闭，迁移默认关闭；配置和联调步骤见 `docs/answer-usage-modules.md`。
 
+## 主机磁盘告警
+
+主实例每 10 分钟读本机各挂载点（默认 `/`）的剩余空间，可选读剩余内存。低于设定值时，先把告警发给本机正在运行的总协调会话（标题以「【DSH issue 整理与派发】」开头，或带 `role=chief-of-staff` 标签），消息加入它正在进行的一轮，不打断。没有总协调会话时，按 `machine.json` 的 `hostDisk.cleanup`（`provider`、`model`、`cwd`，可选 `modeId`、`workspaceId`）新建一个带 `role=disk-cleanup` 标签的清理会话；已有未结束的清理会话时不再新建；没有配置 `cleanup` 时只写日志。不提醒在办需求的主会话。同一主机仍不足时按 `hostDisk.repeatMinutes`（默认 120）重复，恢复后重新计时。阈值用 `hostDisk.minFreeDiskGiB`（默认 20）与 `hostDisk.minFreeMemoryGiB`（默认不检查），挂载点用 `hostDisk.paths`；在 `modules` 中设置 `"ops.hostDisk": false` 关闭。来源：deepseek-harness#2515 复盘，MacBook 磁盘写满让在办需求停工约 9 小时。
+
 ## 代理定时心跳
 
 `heartbeats` 模块为每个 Paseo 代理提供定时心跳管理，读取本机 `~/.paseo/schedules` 下的代理计划并通过 Paseo CLI 创建、修改和删除心跳：
