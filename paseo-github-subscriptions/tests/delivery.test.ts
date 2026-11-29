@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PaseoApi } from '@getpaseo/client';
 import type { GithubEvent, Subscription } from '../shared/model.ts';
-import { acceptBatch, Dispatcher, matches, messageFor, QUESTION_HOLD } from '../server/delivery.ts';
+import { acceptBatch, Dispatcher, matches, messageFor, QUESTION_HOLD, TOOL_HOLD, toolCallRunning } from '../server/delivery.ts';
 import { Storage } from '../server/storage.ts';
 
 const at = '2026-11-06T12:00:00.000Z';
@@ -25,9 +25,10 @@ async function fixture(action: (storage: Storage) => Promise<void>) {
   await storage.load();
   try { await action(storage); } finally { await rm(directory, { recursive: true, force: true }); }
 }
-function daemon(options: { archived?: boolean; provider?: string; status?: string; sendError?: Error; send?: (text: string, input: unknown) => void; refresh?: () => Promise<void>; pending?: () => { kind: string }[] } = {}) {
+function daemon(options: { archived?: boolean; provider?: string; status?: string; sendError?: Error; send?: (text: string, input: unknown) => void; refresh?: () => Promise<void>; pending?: () => { kind: string }[]; tail?: () => unknown[]; tailError?: Error } = {}) {
   return { agents: { ref: () => ({ refresh: async () => { await options.refresh?.(); return { agent: { archivedAt: options.archived ? at : null,
     provider: options.provider ?? 'codex', status: options.status ?? 'running', capabilities: {}, pendingPermissions: options.pending?.() ?? [] } }; },
+    timeline: { refetch: async () => { if (options.tailError) throw options.tailError; return { entries: (options.tail?.() ?? []).map(item => ({ item })) }; } },
     send: async (text: string, input: unknown) => { options.send?.(text, input); if (options.sendError) throw options.sendError; } }) } } as unknown as PaseoApi;
 }
 
@@ -411,4 +412,45 @@ test('影子模式下提问期间和提问结束后都不发送', () => fixture(
   pending = [];
   await dispatcher.flush();
   assert.equal(storage.state.deliveries[0].status, 'pending');
+}));
+
+test('工具调用的最后状态仍在运行时才算正在执行', () => {
+  assert.equal(toolCallRunning([]), false);
+  assert.equal(toolCallRunning([{ type: 'tool_call', callId: 'a', status: 'running' }]), true);
+  assert.equal(toolCallRunning([{ type: 'tool_call', callId: 'a', status: 'running' }, { type: 'tool_call', callId: 'a', status: 'completed' }]), false);
+  assert.equal(toolCallRunning([{ type: 'tool_call', callId: 'a', status: 'completed' }, { type: 'assistant_message' }, { type: 'tool_call', callId: 'b', status: 'running' }]), true);
+});
+
+test('工具调用执行期间到达的事件排队，调用结束后按顺序送达，不打断命令', () => fixture(async storage => {
+  // #2524: a push that steered mid-command left stale Git locks and a duplicate session.
+  await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
+  let tail: unknown[] = [{ type: 'tool_call', callId: 'shell-1', status: 'running' }];
+  const sent: string[] = [];
+  const dispatcher = new Dispatcher(storage, daemon({ tail: () => tail, send: text => sent.push(text) }), String);
+  for (const id of ['first', 'second']) { await acceptBatch(storage, [event(id)], {}, at); await dispatcher.flush(); }
+  assert.equal(sent.length, 0);
+  assert.deepEqual(storage.state.deliveries.map(delivery => [delivery.status, delivery.error]), Array(2).fill(['pending', TOOL_HOLD]));
+  tail = [...tail, { type: 'tool_call', callId: 'shell-1', status: 'completed' }];
+  await dispatcher.flush();
+  assert.deepEqual(sent.map(text => text.match(/issuecomment-(\w+)/)?.[1]), ['first', 'second']);
+  assert.ok(storage.state.deliveries.every(delivery => delivery.status === 'delivered'));
+}));
+
+test('空闲会话不读时间线；读取时间线失败时照常送达', () => fixture(async storage => {
+  await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
+  await acceptBatch(storage, [event('idle')], {}, at);
+  let sends = 0;
+  await new Dispatcher(storage, daemon({ status: 'idle', tail: () => { throw new Error('不应读取'); }, send: () => { sends++; } }), String).flush();
+  await acceptBatch(storage, [event('broken')], {}, at);
+  await new Dispatcher(storage, daemon({ tailError: new Error('timeline unavailable'), send: () => { sends++; } }), String).flush();
+  assert.equal(sends, 2);
+}));
+
+test('工具调用在等批准时不排队，照常立即送达', () => fixture(async storage => {
+  await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
+  await acceptBatch(storage, [event('approval')], {}, at);
+  let sends = 0;
+  await new Dispatcher(storage, daemon({ pending: () => [{ kind: 'tool' }], tail: () => [{ type: 'tool_call', callId: 'ask', status: 'running' }], send: () => { sends++; } }), String).flush();
+  assert.equal(sends, 1);
+  assert.equal(storage.state.deliveries[0].status, 'delivered');
 }));

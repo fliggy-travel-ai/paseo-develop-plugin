@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { Snapshot } from '../shared/model.ts';
 import type { BrowserSnapshot } from '../shared/browser.ts';
 import { connectDaemon } from '../server/daemon.ts';
+import { QUESTION_HOLD } from '../server/delivery.ts';
 import {
   Harness, PLUGIN_ID, TEST_TOKEN, mcpSession, pluginRoot, sleep, startGithubFixture, waitFor, type McpSession,
 } from './daemon-lib.ts';
@@ -192,10 +193,13 @@ try {
   addComment();
   const busyPoll = await pollNow();
   const busyDelivery = busyPoll.deliveries.at(-1)!;
-  assert.ok(['delivered', 'unknown'].includes(busyDelivery.status), `忙时送达状态：${busyDelivery.status}`);
-  await waitFor(async () => (await subscriptionMessages(owner.id)).length === 2, '忙时消息进入会话');
+  // 提问期间的推送会撤销待答提问，所以先排队；守护进程重启后提问消失，下面按 3 条已送达核对它补送。
+  assert.equal(busyDelivery.status, 'pending', `提问期间送达状态：${busyDelivery.status}`);
+  assert.equal(busyDelivery.error, QUESTION_HOLD);
+  await sleep(500);
+  assert.equal((await subscriptionMessages(owner.id)).length, 1);
   await handle.refresh();
-  record('会话有待答提问时仍立即 steer 送达（按方案第 0 节）', { status: busyDelivery.status, pendingPermissionsAfter: handle.pendingPermissions?.length ?? 0 });
+  record('会话有待答提问时推送排队，不撤销提问', { status: busyDelivery.status, pendingPermissionsAfter: handle.pendingPermissions?.length ?? 0 });
 
   await connection.client.close();
   await harness.restartDaemon();

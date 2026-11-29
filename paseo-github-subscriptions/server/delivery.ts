@@ -110,6 +110,22 @@ export const QUESTION_HOLD = '会话有待答提问，提问结束后按顺序�
 const awaitingQuestion = (agent: { pendingPermissions?: readonly unknown[] | null }) =>
   agent.pendingPermissions?.some(questionRequest) === true;
 
+/** 会话的工具调用还没结束时，订阅事件先排队：steer 会打断正在执行的命令，留下残留锁或做到一半的提交（#2524）。 */
+export const TOOL_HOLD = '会话正在执行工具调用，调用结束后按顺序送达';
+/** 读取会话最近时间线时只看这么多条：正在执行的调用总在末尾。 */
+const TOOL_TAIL = 20;
+
+/**
+ * 判断时间线末尾是否还有没结束的工具调用。同一调用的状态更新以同一 callId 追加，取每个 callId 的最后状态。
+ * @param items - 会话时间线末尾的条目，按时间顺序。
+ * @returns 有调用的最后状态仍是 running 时为 true。
+ */
+export function toolCallRunning(items: readonly { type: string; callId?: unknown; status?: unknown }[]): boolean {
+  const last = new Map<unknown, unknown>();
+  for (const item of items) if (item.type === 'tool_call') last.set(item.callId, item.status);
+  return [...last.values()].includes('running');
+}
+
 export class Dispatcher {
   private storage: Storage;
   private paseo: PaseoApi;
@@ -118,11 +134,12 @@ export class Dispatcher {
 
   async flush() {
     // 同一会话前一条没有送出（等提问、退避重试或刷新失败）时，本轮不再送后面的事件，保证按原顺序送达。
-    const held = new Set<string>();
+    const held = new Map<string, string>();
     const blocked = new Set<string>();
     for (let candidate of this.storage.state.deliveries.filter(delivery => delivery.status === 'pending')) {
       if (this.storage.state.preferences.shadow || !this.storage.state.preferences.enabled) return;
-      if (held.has(candidate.agentId)) { await this.hold(candidate); continue; }
+      const heldReason = held.get(candidate.agentId);
+      if (heldReason !== undefined) { await this.hold(candidate, heldReason); continue; }
       if (blocked.has(candidate.agentId)) continue;
       if (candidate.retryAt > Date.now()) { blocked.add(candidate.agentId); continue; }
       const handle = this.paseo.agents.ref(candidate.agentId);
@@ -157,8 +174,14 @@ export class Dispatcher {
           candidate = replacement;
         }
         if (awaitingQuestion(agent)) {
-          held.add(candidate.agentId);
-          await this.hold(candidate);
+          held.set(candidate.agentId, QUESTION_HOLD);
+          await this.hold(candidate, QUESTION_HOLD);
+          continue;
+        }
+        // 有待批准的请求时，运行中的调用正在等批准而不是在执行，按原设计立即 steer。
+        if (agent.status === 'running' && !agent.pendingPermissions?.length && await this.runningTool(handle)) {
+          held.set(candidate.agentId, TOOL_HOLD);
+          await this.hold(candidate, TOOL_HOLD);
           continue;
         }
         const policy = providerPolicy(this.storage.state.preferences.providerPolicies, agent.provider);
@@ -194,11 +217,21 @@ export class Dispatcher {
     }
   }
 
-  private async hold(candidate: PendingDelivery) {
-    if (this.storage.state.deliveries.find(delivery => delivery.id === candidate.id)?.error === QUESTION_HOLD) return;
+  /** 读取会话时间线末尾；读取失败时按没有运行中的调用处理，保持原来的立即送达。 */
+  private async runningTool(handle: ReturnType<PaseoApi['agents']['ref']>) {
+    try {
+      const tail = await handle.timeline.refetch({ direction: 'tail', limit: TOOL_TAIL });
+      return toolCallRunning(tail.entries.map(entry => entry.item));
+    } catch {
+      return false;
+    }
+  }
+
+  private async hold(candidate: PendingDelivery, reason: string) {
+    if (this.storage.state.deliveries.find(delivery => delivery.id === candidate.id)?.error === reason) return;
     await this.storage.mutate(state => {
       const record = state.deliveries.find(delivery => delivery.id === candidate.id);
-      if (record?.status === 'pending') record.error = QUESTION_HOLD;
+      if (record?.status === 'pending') record.error = reason;
     });
   }
 
