@@ -445,3 +445,12 @@ test('空闲会话不读时间线；读取时间线失败时照常送达', () =>
   await new Dispatcher(storage, daemon({ tailError: new Error('timeline unavailable'), send: () => { sends++; } }), String).flush();
   assert.equal(sends, 2);
 }));
+
+test('工具调用在等批准时不排队，照常立即送达', () => fixture(async storage => {
+  await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
+  await acceptBatch(storage, [event('approval')], {}, at);
+  let sends = 0;
+  await new Dispatcher(storage, daemon({ pending: () => [{ kind: 'tool' }], tail: () => [{ type: 'tool_call', callId: 'ask', status: 'running' }], send: () => { sends++; } }), String).flush();
+  assert.equal(sends, 1);
+  assert.equal(storage.state.deliveries[0].status, 'delivered');
+}));

@@ -178,7 +178,8 @@ export class Dispatcher {
           await this.hold(candidate, QUESTION_HOLD);
           continue;
         }
-        if (agent.status === 'running' && await this.runningTool(handle)) {
+        // 有待批准的请求时，运行中的调用正在等批准而不是在执行，按原设计立即 steer。
+        if (agent.status === 'running' && !agent.pendingPermissions?.length && await this.runningTool(handle)) {
           held.set(candidate.agentId, TOOL_HOLD);
           await this.hold(candidate, TOOL_HOLD);
           continue;
