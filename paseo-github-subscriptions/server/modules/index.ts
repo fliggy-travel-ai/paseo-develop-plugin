@@ -19,6 +19,7 @@ import { capacityModule } from './capacity/index.ts';
 import { dispatchFinalizeModule } from './dispatch-finalize/index.ts';
 import { heartbeatsModule } from './heartbeats/index.ts';
 import { scheduleWorkspacesModule } from './schedule-workspaces/index.ts';
+import { hostDiskModule } from './ops-host-disk/index.ts';
 
 /**
  * 全部模块，按注册顺序排列（与整合前一致：云端会话最先注册）。
@@ -45,4 +46,5 @@ export const MODULES: readonly Module<any>[] = [
   capacityModule,
   heartbeatsModule,
   scheduleWorkspacesModule,
+  hostDiskModule,
 ];
