@@ -123,33 +123,45 @@ export function registerOrderedSidebarView(
               {workspace.projectDisplayName}
             </Text>
             {runningChildren > 0 && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-                <Icon name="GitBranch" size={11} color={theme.colors.accent} />
+              <View
+                accessibilityLabel={`${runningChildren} 个子会话运行中`}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+              >
+                <Icon name="Bot" size={11} color={theme.colors.accent} />
                 <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.accent }}>
-                  {runningChildren} 子会话运行中
+                  {runningChildren}
                 </Text>
               </View>
             )}
             {heartbeats > 0 && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+              <View
+                accessibilityLabel={`${heartbeats} 个活跃心跳`}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+              >
                 <Icon name="HeartPulse" size={11} color={theme.colors.foregroundMuted} />
                 <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>
-                  {heartbeats} 心跳
+                  {heartbeats}
                 </Text>
               </View>
             )}
             {backgroundRunning > 0 ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+              <View
+                accessibilityLabel={`${backgroundRunning} 个后台任务运行中`}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+              >
                 <Icon name="Layers" size={11} color={theme.colors.accent} />
-                <Text style={{ fontSize: 11, color: theme.colors.accent }}>
-                  {backgroundRunning} 后台运行中
+                <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.accent }}>
+                  {backgroundRunning}
                 </Text>
               </View>
             ) : backgroundTotal > 0 ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+              <View
+                accessibilityLabel={`${backgroundTotal} 个后台任务`}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+              >
                 <Icon name="Layers" size={11} color={theme.colors.foregroundMuted} />
                 <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>
-                  {backgroundTotal} 后台任务
+                  {backgroundTotal}
                 </Text>
               </View>
             ) : null}

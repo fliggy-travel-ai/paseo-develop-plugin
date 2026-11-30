@@ -197,7 +197,7 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
       };
     }
     try {
-      return (Component as (props: { workspaceId: string }) => React.ReactElement<{ label?: string; tone?: string }> | null)({ workspaceId });
+      return (Component as (props: { workspaceId: string }) => React.ReactElement<{ icon?: string; label?: string; tone?: string }> | null)({ workspaceId });
     } finally {
       if (internals && prevH) internals.H = prevH;
     }
@@ -210,19 +210,23 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
   ];
 
   const busyChildren = renderBadge(childrenItem.Component, 'ws-busy');
-  assert.equal(busyChildren?.props.label, '2 子会话运行中');
+  assert.equal(busyChildren?.props.icon, 'Bot');
+  assert.equal(busyChildren?.props.label, '2');
   assert.equal(busyChildren?.props.tone, 'info');
 
   const busyHb = renderBadge(hbItem.Component, 'ws-busy');
-  assert.equal(busyHb?.props.label, '2 心跳');
+  assert.equal(busyHb?.props.icon, 'HeartPulse');
+  assert.equal(busyHb?.props.label, '2');
   assert.equal(busyHb?.props.tone, 'muted');
 
   const busyBg = renderBadge(bgItem.Component, 'ws-busy');
-  assert.equal(busyBg?.props.label, '1 后台运行中');
+  assert.equal(busyBg?.props.icon, 'Layers');
+  assert.equal(busyBg?.props.label, '1');
   assert.equal(busyBg?.props.tone, 'info');
 
   const idleBg = renderBadge(bgItem.Component, 'ws-bg-idle');
-  assert.equal(idleBg?.props.label, '2 后台任务');
+  assert.equal(idleBg?.props.icon, 'Layers');
+  assert.equal(idleBg?.props.label, '2');
   assert.equal(idleBg?.props.tone, 'muted');
 
   assert.equal(renderBadge(childrenItem.Component, 'ws-quiet'), null);
