@@ -11,11 +11,11 @@ function useWorkspaceRowStatus(store: WorkspaceStatusStore, workspaceId: string)
 }
 
 /**
- * 向 Paseo 原生侧栏的「显示」菜单注册四项纯图标工作区状态徽标（不带文字或数字，节省行宽）：
+ * 向 Paseo 原生侧栏的「显示」菜单注册四项紧凑「图标 + 数字」工作区状态徽标（不带中文文字，节省行宽）：
  * - 运行中子会话（含跨主机子孙会话）
- * - 心跳（活跃代理心跳）
+ * - 心跳（活跃代理心跳数）
  * - 后台任务（运行中蓝色、挂起灰色）
- * - GitHub 订阅（有效监听订阅）
+ * - GitHub 订阅（有效监听订阅数）
  */
 export function registerWorkspaceRowBadges(client: PluginClientContext, store: WorkspaceStatusStore): () => void {
   if (typeof client.addWorkspaceRowBadgeItem !== 'function') return () => {};
@@ -26,6 +26,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     return (
       <WorkspaceRowBadge
         icon="Bot"
+        label={String(row.runningChildren)}
         tone="info"
         accessibilityLabel={`${row.runningChildren} 个子会话运行中`}
       />
@@ -38,6 +39,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     return (
       <WorkspaceRowBadge
         icon="HeartPulse"
+        label={String(row.heartbeats)}
         tone="muted"
         accessibilityLabel={`${row.heartbeats} 个活跃心跳`}
       />
@@ -51,6 +53,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
       return (
         <WorkspaceRowBadge
           icon="Layers"
+          label={String(row.backgroundRunning)}
           tone="info"
           accessibilityLabel={`${row.backgroundRunning} 个后台任务运行中`}
         />
@@ -60,6 +63,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
       return (
         <WorkspaceRowBadge
           icon="Layers"
+          label={String(row.backgroundTotal)}
           tone="muted"
           accessibilityLabel={`${row.backgroundTotal} 个后台任务`}
         />
@@ -74,6 +78,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     return (
       <WorkspaceRowBadge
         icon={githubIcon}
+        label={String(row.githubSubscriptions)}
         tone="muted"
         accessibilityLabel={`${row.githubSubscriptions} 个 GitHub 订阅`}
       />
