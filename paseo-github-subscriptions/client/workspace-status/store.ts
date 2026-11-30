@@ -5,7 +5,7 @@ import {
   type WorkspaceStatusSnapshot,
 } from '../../shared/workspace-status.ts';
 
-const POLL_INTERVAL_MS = 10_000;
+const POLL_INTERVAL_MS = 5_000;
 
 export interface WorkspaceStatusStore {
   subscribe(listener: () => void): () => void;

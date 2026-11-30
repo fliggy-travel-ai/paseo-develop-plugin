@@ -102,6 +102,61 @@ test('summarizeWorkspaceStatuses 准确统计本机与跨主机运行中子孙�
   });
 });
 
+test('summarizeWorkspaceStatuses 与 Paseo 一致：idle 但有后台任务的子会话计入运行中，error/closed 不计入', () => {
+  const result = summarizeWorkspaceStatuses({
+    selfHostId: 'srv_mini',
+    includeAllHosts: true,
+    agents: [
+      {
+        id: 'main-2447',
+        hostId: 'srv_mini',
+        workspaceId: 'ws-2447',
+        status: 'idle',
+        backgroundWork: { count: 1 }, // 未提供 runningCount，按 Paseo 口径视为运行中
+      },
+      {
+        id: 'child-running',
+        hostId: 'srv_mbp',
+        workspaceId: 'ws-c1',
+        status: 'running',
+        labels: { 'paseo.parent-agent-id': 'main-2447', 'paseo.parent-server-id': 'srv_mini' },
+      },
+      {
+        id: 'child-idle-bg',
+        hostId: 'srv_mbp',
+        workspaceId: 'ws-c2',
+        status: 'idle',
+        backgroundWork: { count: 1 },
+        labels: { 'paseo.parent-agent-id': 'main-2447', 'paseo.parent-server-id': 'srv_mini' },
+      },
+      {
+        id: 'child-error-bg',
+        hostId: 'srv_mbp',
+        workspaceId: 'ws-c3',
+        status: 'error',
+        backgroundWork: { count: 1 },
+        labels: { 'paseo.parent-agent-id': 'main-2447', 'paseo.parent-server-id': 'srv_mini' },
+      },
+      {
+        id: 'child-closed',
+        hostId: 'srv_mbp',
+        workspaceId: 'ws-c4',
+        status: 'closed',
+        backgroundWork: { count: 1 },
+        labels: { 'paseo.parent-agent-id': 'main-2447', 'paseo.parent-server-id': 'srv_mini' },
+      },
+    ],
+    schedules: [],
+  });
+
+  assert.equal(result['ws-2447']?.runningChildren, 2);
+  assert.equal(result['ws-2447']?.backgroundRunning, 1);
+  assert.equal(result['ws-2447']?.backgroundTotal, 1);
+  assert.equal(result['ws-2447']?.selfRunning, true);
+  assert.equal(result['ws-c2']?.selfRunning, true);
+  assert.equal(result['ws-c2']?.backgroundRunning, 1);
+});
+
 test('workspaceStatusService 缓存短周期快照并在停止后不再写入', async () => {
   let calls = 0;
   let now = Date.parse('2026-11-30T08:00:00Z');

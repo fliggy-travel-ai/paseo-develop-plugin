@@ -12,8 +12,8 @@ import {
 import type { PresenceHosts } from '../../presence-port.ts';
 import { isMainInstance, mainOf, type Module } from '../types.ts';
 
-const LOCAL_CACHE_TTL_MS = 5_000;
-const REMOTE_CACHE_TTL_MS = 15_000;
+const LOCAL_CACHE_TTL_MS = 3_000;
+const REMOTE_CACHE_TTL_MS = 5_000;
 const REMOTE_TIMEOUT_MS = 5_000;
 
 interface RemoteHostCache {
@@ -38,7 +38,8 @@ async function listAllAgents(client: DaemonClient, hostId: string, timeout: numb
   let cursor: string | undefined;
   for (let page = 0; page < 100; page += 1) {
     const result = await client.fetchAgents({
-      filter: { includeArchived: false },
+      includeBackground: true,
+      filter: { includeArchived: false, includeBackground: true },
       page: { limit: 100, cursor },
       timeout,
     });
