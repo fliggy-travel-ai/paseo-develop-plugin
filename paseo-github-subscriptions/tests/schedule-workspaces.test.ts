@@ -1,10 +1,18 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { scheduledWorkspace, syncScheduleWorkspace, type ScheduleAgent, type ScheduleWorkspacePort } from '../server/modules/schedule-workspaces/sync.ts';
+import {
+  formatScheduleWorkspaceTitle,
+  scheduleCadencePrefix,
+  scheduledWorkspace,
+  syncScheduleWorkspace,
+  type ScheduleAgent,
+  type ScheduleCadence,
+  type ScheduleWorkspacePort,
+} from '../server/modules/schedule-workspaces/sync.ts';
 
-function fixture() {
+function fixture(cadence: ScheduleCadence | null = { type: 'cron', expression: '0 9 * * *', timezone: 'Asia/Shanghai' }) {
   const agent: ScheduleAgent = { workspaceId: 'workspace', labels: { 'paseo.schedule-id': 'schedule' } };
-  const schedule = { name: '上游同步分析', target: { type: 'new-agent' } };
+  const schedule = { name: '上游同步分析', cadence, target: { type: 'new-agent' } };
   const workspace = { name: '自动生成标题', pinnedAt: null as string | null, archivedAt: null as string | null };
   const calls: string[] = [];
   const port: ScheduleWorkspacePort = {
@@ -16,7 +24,7 @@ function fixture() {
   return { agent, schedule, workspace, calls, port };
 }
 
-test('定时任务命名并置顶，重复执行不重复写入', async () => {
+test('定时任务按每日 cron 命名并置顶，重复执行不重复写入', async () => {
   const sample = fixture();
   assert.equal(await syncScheduleWorkspace(sample.port, sample.agent), true);
   assert.deepEqual(sample.calls, ['【每日】上游同步分析', 'pin']);
@@ -24,11 +32,56 @@ test('定时任务命名并置顶，重复执行不重复写入', async () => {
   assert.equal(sample.calls.length, 2);
 });
 
-test('已有和重复的每日前缀只保留一次', async () => {
-  for (const name of ['【每日】上游同步分析', ' 【每日】 【每日】上游同步分析 ']) {
-    const sample = fixture(); sample.schedule.name = name;
+test('按 cron 表达式自动识别每日、每周、每月并去掉已有或冲突旧前缀', async () => {
+  const weekly = fixture({ type: 'cron', expression: '0 9 * * 1', timezone: 'Asia/Shanghai' });
+  weekly.schedule.name = '【每周】产品交互文案易用性分析';
+  await syncScheduleWorkspace(weekly.port, weekly.agent);
+  assert.equal(weekly.workspace.name, '【每周】产品交互文案易用性分析');
+
+  const stacked = fixture({ type: 'cron', expression: '0 9 * * 1' });
+  stacked.schedule.name = '【每日】【每周】产品交互文案易用性分析';
+  await syncScheduleWorkspace(stacked.port, stacked.agent);
+  assert.equal(stacked.workspace.name, '【每周】产品交互文案易用性分析');
+
+  const switchedToMonthly = fixture({ type: 'cron', expression: '0 10 1 * *' });
+  switchedToMonthly.schedule.name = '【每日】月度复盘汇总';
+  await syncScheduleWorkspace(switchedToMonthly.port, switchedToMonthly.agent);
+  assert.equal(switchedToMonthly.workspace.name, '【每月】月度复盘汇总');
+
+  for (const name of ['【每日】上游同步分析', ' 【每日】 【每日】上游同步分析 ', '【每周】上游同步分析']) {
+    const sample = fixture({ type: 'cron', expression: '30 8,20 * * *' });
+    sample.schedule.name = name;
     await syncScheduleWorkspace(sample.port, sample.agent);
     assert.equal(sample.workspace.name, '【每日】上游同步分析');
+  }
+
+  assert.equal(scheduleCadencePrefix({ type: 'cron', expression: '@daily' }), '【每日】');
+  assert.equal(scheduleCadencePrefix({ type: 'cron', expression: '@midnight' }), '【每日】');
+  assert.equal(scheduleCadencePrefix({ type: 'cron', expression: '@weekly' }), '【每周】');
+  assert.equal(scheduleCadencePrefix({ type: 'cron', expression: '0 9 * * mon' }), '【每周】');
+  assert.equal(scheduleCadencePrefix({ type: 'cron', expression: '@monthly' }), '【每月】');
+});
+
+test('识别不了的周期保持原名，不乱加前缀', async () => {
+  const unrecognized: Array<ScheduleCadence | null> = [
+    { type: 'cron', expression: '*/15 * * * *' },
+    { type: 'cron', expression: '0 * * * *' },
+    { type: 'cron', expression: '0 */2 * * *' },
+    { type: 'cron', expression: '0 9 */2 * *' },
+    { type: 'cron', expression: '0 9 * * 1-5' },
+    { type: 'cron', expression: '0 9 1 1 *' },
+    { type: 'cron', expression: '0 9 1 * 1' },
+    { type: 'cron', expression: 'bad cron' },
+    { type: 'every', everyMs: 3_600_000 },
+    null,
+  ];
+  for (const cadence of unrecognized) {
+    assert.equal(scheduleCadencePrefix(cadence), null);
+    assert.equal(formatScheduleWorkspaceTitle('自定义巡检任务', cadence), '自定义巡检任务');
+    const sample = fixture(cadence);
+    sample.schedule.name = '自定义巡检任务';
+    await syncScheduleWorkspace(sample.port, sample.agent);
+    assert.equal(sample.workspace.name, '自定义巡检任务');
   }
 });
 
