@@ -21,6 +21,7 @@ export function installTsxAndReactNativeHooks() {
     "export const Pressable = 'Pressable';",
     "export const Switch = 'Switch';",
     "export const ScrollView = 'ScrollView';",
+    "export const ActivityIndicator = 'ActivityIndicator';",
     "export const Linking = { openURL: async () => {} };",
     "export const Platform = { select: (obj) => obj.default ?? obj.ios };",
   ].join('\n');

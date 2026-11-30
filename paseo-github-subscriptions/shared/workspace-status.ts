@@ -39,6 +39,7 @@ export interface WorkspaceStatusAgent {
 }
 
 export interface WorkspaceStatusSchedule {
+  hostId?: string;
   status: string;
   expiresAt?: string | null;
   target: { type: string; agentId?: string };
@@ -53,13 +54,14 @@ export function isAgentActiveWorking(agent: Pick<WorkspaceStatusAgent, 'status' 
 }
 
 /**
- * 汇总本机各工作区的运行中子会话数（含跨主机子孙会话）、活跃心跳数与后台任务数。
+ * 汇总各主机工作区的运行中子会话数（含跨主机子孙会话）、活跃心跳数与后台任务数。
  */
 export function summarizeWorkspaceStatuses(input: {
   selfHostId: string;
   agents: readonly WorkspaceStatusAgent[];
   schedules: readonly WorkspaceStatusSchedule[];
   nowMs?: number;
+  includeAllHosts?: boolean;
 }): Record<string, WorkspaceRowStatus> {
   const nowMs = input.nowMs ?? Date.now();
   const activeAgents = input.agents.filter(agent => !agent.archivedAt && !agent.internal);
@@ -76,32 +78,34 @@ export function summarizeWorkspaceStatuses(input: {
     else childrenByParent.set(parentKey, [agent]);
   }
 
-  // 统计本机每个会话的活跃心跳数。
+  // 统计每个会话（hostId:agentId）的活跃心跳数。
   const heartbeatsByAgent = new Map<string, number>();
   for (const schedule of input.schedules) {
     if (schedule.status !== 'active' || schedule.target.type !== 'agent' || !schedule.target.agentId) continue;
     if (schedule.expiresAt && Date.parse(schedule.expiresAt) <= nowMs) continue;
-    heartbeatsByAgent.set(schedule.target.agentId, (heartbeatsByAgent.get(schedule.target.agentId) ?? 0) + 1);
+    const key = agentKey(schedule.hostId ?? input.selfHostId, schedule.target.agentId);
+    heartbeatsByAgent.set(key, (heartbeatsByAgent.get(key) ?? 0) + 1);
   }
 
-  // 按本机工作区分组。
-  const localByWorkspace = new Map<string, WorkspaceStatusAgent[]>();
+  // 按工作区分组（includeAllHosts 为 true 时包含远端在线主机工作区）。
+  const byWorkspace = new Map<string, WorkspaceStatusAgent[]>();
   for (const agent of activeAgents) {
-    if (agent.hostId !== input.selfHostId || !agent.workspaceId) continue;
-    const list = localByWorkspace.get(agent.workspaceId);
+    if (!agent.workspaceId) continue;
+    if (!input.includeAllHosts && agent.hostId !== input.selfHostId) continue;
+    const list = byWorkspace.get(agent.workspaceId);
     if (list) list.push(agent);
-    else localByWorkspace.set(agent.workspaceId, [agent]);
+    else byWorkspace.set(agent.workspaceId, [agent]);
   }
 
   const workspaces: Record<string, WorkspaceRowStatus> = {};
-  for (const [workspaceId, wsAgents] of localByWorkspace) {
+  for (const [workspaceId, wsAgents] of byWorkspace) {
     let heartbeats = 0;
     let backgroundRunning = 0;
     let backgroundTotal = 0;
     let selfRunning = false;
 
     for (const agent of wsAgents) {
-      heartbeats += heartbeatsByAgent.get(agent.id) ?? 0;
+      heartbeats += heartbeatsByAgent.get(agentKey(agent.hostId, agent.id)) ?? 0;
       backgroundTotal += Math.max(0, Math.floor(agent.backgroundWork?.count ?? 0));
       backgroundRunning += Math.max(0, Math.floor(agent.backgroundWork?.runningCount ?? 0));
       if (isAgentActiveWorking(agent)) selfRunning = true;
