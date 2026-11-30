@@ -237,3 +237,59 @@ test('L：machine.json 没有 usage.claudeAccounts 时模块默认启动且 Clau
     await disabledRun.done();
   }
 });
+
+test('quotaRetryStatus 支持末尾 error 额度条目并解析重置时间，同文案历史 error 不重复显示卡片', async () => {
+  const realNow = Date.now;
+  let now = Date.parse('2026-11-30T06:46:00.000Z');
+  Date.now = () => now;
+  const run = setup();
+  try {
+    const text = "You've hit your 5-hour limit · resets 2:50am (America/New_York)";
+    const olderTs = '2026-11-30T05:30:00.000Z';
+    const tailTs = '2026-11-30T06:45:07.585Z';
+    const entries: Array<{ item: Record<string, unknown>; timestamp: string }> = [
+      { item: { type: 'error', message: text }, timestamp: olderTs },
+      { item: { type: 'error', message: text }, timestamp: tailTs },
+    ];
+    const paseo = {
+      agents: {
+        ref: () => ({
+          timeline: {
+            refetch: async () => ({ entries }),
+          },
+        }),
+      },
+    };
+    const retryStatus = run.handlers.get('claude-accounts.retry-status')!;
+
+    // 末尾 error 条目：即使后台 jobs 尚未写入，也按文本中的 America/New_York 时间算出倒计时目标
+    const tailResult = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(tailTs) }, { paseo });
+    assert.equal(tailResult.retryAt, Date.parse('2026-11-30T07:50:00.000Z') + 30_000);
+    assert.equal(tailResult.enabled, false);
+
+    // 同文案的历史 error 条目（时间戳不同）：返回 retryAt: null，避免同一会话出现多张卡片
+    const olderResult = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(olderTs) }, { paseo });
+    assert.equal(olderResult.retryAt, null);
+
+    // 重置时间加宽限已过且无待恢复任务：不再展示过期倒计时
+    now = Date.parse('2026-11-30T07:51:00.000Z');
+    const expiredResult = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(tailTs) }, { paseo });
+    assert.equal(expiredResult.retryAt, null);
+
+    // 末尾是 assistant_message 时按 messageId 匹配
+    now = Date.parse('2026-11-30T06:46:00.000Z');
+    entries.push({ item: { type: 'assistant_message', text, messageId: 'm-tail' }, timestamp: '2026-11-30T06:45:30.000Z' });
+    const msgTail = await retryStatus({ agentId: 'a1', text, messageId: 'm-tail' }, { paseo });
+    assert.equal(msgTail.retryAt, Date.parse('2026-11-30T07:50:00.000Z') + 30_000);
+    const msgOld = await retryStatus({ agentId: 'a1', text, messageId: 'm-old' }, { paseo });
+    assert.equal(msgOld.retryAt, null);
+
+    // 末尾变为普通错误消息时不再返回卡片状态
+    entries.push({ item: { type: 'error', message: 'Network timeout' }, timestamp: '2026-11-30T06:45:50.000Z' });
+    const afterNormalError = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(tailTs) }, { paseo });
+    assert.equal(afterNormalError.retryAt, null);
+  } finally {
+    Date.now = realNow;
+    await run.done();
+  }
+});

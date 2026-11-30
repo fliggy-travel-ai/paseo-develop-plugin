@@ -39,7 +39,7 @@ export const claudeAccountsRename = defineRpc({
 /** 聊天中额度不足卡片用：读取这个会话的自动继续状态，开关自动继续。 */
 export const quotaRetryStatus = defineRpc({
   name: 'claude-accounts.retry-status',
-  input: z.object({ agentId: z.string(), text: z.string().max(65536), messageId: z.string().optional() }),
+  input: z.object({ agentId: z.string(), text: z.string().max(65536), messageId: z.string().optional(), timestamp: z.number().optional() }),
   output: z.object({ retryAt: z.number().nullable(), enabled: z.boolean() }),
 });
 export const quotaSetAutoResume = defineRpc({
@@ -48,3 +48,77 @@ export const quotaSetAutoResume = defineRpc({
   output: z.object({ enabled: z.boolean() }),
 });
 export const quotaRow = z.object({ text: z.string(), messageId: z.string().optional(), phase: z.enum(['streaming', 'complete']) });
+
+export const QUOTA_LIMIT_TEXT = /you(?:'|’)ve hit your (?:(?:session|usage|5.hour) )?limit/i;
+
+const QUOTA_RESET_TIME = /\bresets(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*)\))?/i;
+
+function zonedParts(ms: number, formatter: Intl.DateTimeFormat) {
+  const map = new Map(formatter.formatToParts(new Date(ms)).map(part => [part.type, part.value]));
+  const rawHour = Number(map.get('hour'));
+  return {
+    year: Number(map.get('year')),
+    month: Number(map.get('month')),
+    day: Number(map.get('day')),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: Number(map.get('minute')),
+    second: Number(map.get('second')),
+  };
+}
+
+function zonedWallClockToUtc(year: number, month: number, day: number, hour: number, minute: number, formatter: Intl.DateTimeFormat): number {
+  const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  let utc = targetAsUtc;
+  for (let i = 0; i < 2; i += 1) {
+    const parts = zonedParts(utc, formatter);
+    const actualAsUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, 0);
+    const delta = targetAsUtc - actualAsUtc;
+    utc += delta;
+    if (delta === 0) break;
+  }
+  return utc;
+}
+
+/**
+ * 从额度提示文本（如 `· resets 2:50am (America/New_York)`）解析下一次重置时间戳（毫秒）。
+ * 解析失败或时区非法时返回 null。
+ */
+export function parseQuotaResetAt(text: string, referenceNow = Date.now()): number | null {
+  if (!Number.isFinite(referenceNow)) return null;
+  const match = QUOTA_RESET_TIME.exec(text);
+  if (!match) return null;
+  const rawHour = Number(match[1]);
+  const rawMinute = match[2] !== undefined ? Number(match[2]) : 0;
+  const meridiem = match[3]?.toLowerCase();
+  const timeZone = match[4];
+  if (!Number.isInteger(rawHour) || !Number.isInteger(rawMinute) || rawMinute < 0 || rawMinute > 59) return null;
+  let hour: number;
+  if (meridiem) {
+    if (rawHour < 1 || rawHour > 12) return null;
+    hour = meridiem === 'am' ? (rawHour === 12 ? 0 : rawHour) : (rawHour === 12 ? 12 : rawHour + 12);
+  } else {
+    if (match[2] === undefined || rawHour < 0 || rawHour > 23) return null;
+    hour = rawHour;
+  }
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      ...(timeZone ? { timeZone } : {}),
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    return null;
+  }
+  const nowParts = zonedParts(referenceNow, formatter);
+  const todayCandidate = zonedWallClockToUtc(nowParts.year, nowParts.month, nowParts.day, hour, rawMinute, formatter);
+  if (todayCandidate > referenceNow) return todayCandidate;
+  const nextDate = new Date(Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day + 1));
+  const tomorrowCandidate = zonedWallClockToUtc(nextDate.getUTCFullYear(), nextDate.getUTCMonth() + 1, nextDate.getUTCDate(), hour, rawMinute, formatter);
+  return tomorrowCandidate > referenceNow ? tomorrowCandidate : null;
+}

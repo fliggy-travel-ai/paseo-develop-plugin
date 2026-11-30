@@ -1,9 +1,19 @@
 import type { PluginClientContext } from '@getpaseo/plugin/client';
 import { modulesStatus } from '../../shared/modules.ts';
-import { quotaRow } from '../../shared/claude-accounts.ts';
+import { QUOTA_LIMIT_TEXT, quotaRow } from '../../shared/claude-accounts.ts';
 import { QuotaMessage } from './quota-message.tsx';
 
-const QUOTA_LIMIT = /you(?:'|’)ve hit your (?:(?:session|usage|5.hour) )?limit/i;
+export function transformQuotaText(text: string, phase: 'streaming' | 'complete', messageId?: string) {
+  if (!QUOTA_LIMIT_TEXT.test(text)) return undefined;
+  return {
+    items: [{
+      type: 'plugin' as const,
+      kind: 'quota-resume',
+      version: 1,
+      data: { text, ...(messageId ? { messageId } : {}), phase },
+    }],
+  };
+}
 
 /**
  * 额度不足卡片：在聊天里显示自动继续状态和倒计时，带“额度恢复后自动继续”开关。
@@ -19,8 +29,14 @@ export function registerQuotaResume(client: PluginClientContext): () => void {
       id: 'quota-resume',
       query: { itemType: 'assistant_message' },
       transform({ item, phase }) {
-        if (!QUOTA_LIMIT.test(item.text)) return undefined;
-        return { items: [{ type: 'plugin', kind: 'quota-resume', version: 1, data: { text: item.text, ...(item.messageId ? { messageId: item.messageId } : {}), phase } }] };
+        return transformQuotaText(item.text, phase, item.messageId);
+      },
+    }));
+    removers.push(client.addTimelineTransformer({
+      id: 'quota-resume-error',
+      query: { itemType: 'error' },
+      transform({ item, phase }) {
+        return transformQuotaText(item.message, phase);
       },
     }));
     removers.push(client.addTimelineRenderer({ kind: 'quota-resume', version: 1, schema: quotaRow, Component: QuotaMessage }));
