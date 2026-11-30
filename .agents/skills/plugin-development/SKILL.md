@@ -64,13 +64,13 @@ description: 修改「开发自动化」Paseo 插件时使用：改已有功能�
 - 改了复制的外部源码或升级了 Paseo：`npm run vendor:check` 通过。
 - `git diff` 中没有 `shared/instance.ts` 的角色改动，没有 `validation/**/out/`、`node_modules/` 等生成文件。
 
-之后按 `AGENTS.md` 的交付步骤提 PR、合并并部署。
+之后按 `AGENTS.md` 的交付步骤提 PR、合并、部署，并按 [插件验证技能](../plugin-verification/SKILL.md) 在 Mac mini 和 MacBook 完成真机功能验收；单测与构建通过不等于线上功能正常。
 
 ## Paseo 升级
 
-Paseo 应用升级后，插件可能因为接口变化或内置插件重名而整体加载失败（0.17 内置 `antigravity` 额度来源与本插件同名，导致整个插件停止）。
+Paseo 应用升级后，插件可能因为接口变化、内置插件重名而整体加载失败（0.17 内置 `antigravity` 额度来源与本插件同名曾导致整个插件停止），也可能因上游移除内置能力而出现功能静默缺失（0.18 移除内置 Antigravity 额度来源后，本插件的跳过规则曾导致默认账号漏采）。
 
-1. 读新版本内置插件的列表，核对本插件注册的 Provider ID、额度来源 ID 和 RPC 名没有与内置插件重名。
+1. 读新版本内置插件列表及其 `index.server.ts`，双向核对：既确认本插件注册的 Provider ID、额度来源 ID 和 RPC 名没有与内置插件重名，也确认本插件跳过或依赖的内置来源（如 `coveredByOfficialUsage`、`builtinSources`）未被上游移除或改名。
 2. 把 `package.json` 中三个 `@getpaseo/*` 包改成新版本的同一精确版本，运行 `npm install` 更新锁文件。只有用到新接口时才提高 `paseo-plugin.json` 的 `requirements.paseo`。
 3. 运行 `npm run vendor:check`。`server/vendor/paseo-*` 有差异时，从新版本重新复制并更新 `scripts/paseo-vendor.ts` 中的版本。`providers-antigravity/acp/` 以新版本内置 `antigravity-provider` 的源文件为准重新复制，只保留 OVERVIEW 中登记的差别。
 4. 运行第 5 节的全部检查，`check:paseo` 必须用新版本的 Paseo.app。

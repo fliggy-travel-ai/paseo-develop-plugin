@@ -54,21 +54,23 @@ test('Codex 会话使用实际登录目录匹配账号，不误标为默认 Prov
   const agyHome = join(root, 'agy-cy');
   const agyAuth = join(agyHome, '.gemini', 'antigravity-cli');
   mkdirSync(agyAuth, { recursive: true });
-  writeFileSync(join(agyAuth, 'antigravity-oauth-token'), JSON.stringify({ token: { access_token: 'x' } }));
   mkdirSync(join(root, '.gemini', 'antigravity-cli'), { recursive: true });
-  writeFileSync(join(root, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { access_token: 'y' } }));
   writeFileSync(join(process.env.PASEO_HOME!, 'config.json'), JSON.stringify({ agents: { providers: {
     codex: {},
     'codex-5': { extends: 'codex', env: { CODEX_HOME: accountHome } },
-    antigravity: { env: { HOME: root } },
-    'antigravity-cy517': { env: { HOME: agyHome }, label: 'Antigravity · cy@example.com' },
+    antigravity: { command: ['/opt/agy', 'acp'], label: 'Antigravity · default@example.com' },
+    'antigravity-cy517': { command: ['/opt/agy'], env: { HOME: agyHome, SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22' }, label: 'Antigravity · cy@example.com' },
+    'antigravity-empty': { env: { HOME: join(root, 'agy-missing') } },
     'antigravity-off': { enabled: false, env: { HOME: agyHome } },
   } } }));
   const globalAgy = await source('antigravity-multi').discover({ kind: 'global' });
-  assert.deepEqual(globalAgy.map(account => account.key), ['antigravity-cy517']);
-  assert.equal(globalAgy[0]!.label, 'cy@example.com (antigravity-cy517)');
-  const officialAgySession = await source('antigravity-multi').discover({ kind: 'session', provider: 'antigravity', env: { HOME: root } });
-  assert.deepEqual(officialAgySession, []);
+  assert.deepEqual(globalAgy.map(account => account.key), ['antigravity', 'antigravity-cy517']);
+  assert.equal(globalAgy[0]!.label, 'default@example.com (antigravity)');
+  assert.deepEqual((globalAgy[0]!.input as { command?: string[] }).command, ['/opt/agy', 'acp']);
+  assert.equal(globalAgy[1]!.label, 'cy@example.com (antigravity-cy517)');
+  assert.equal((globalAgy[1]!.input as { env?: Record<string, string> }).env?.SSH_CONNECTION, '127.0.0.1 1 127.0.0.1 22');
+  const defaultAgySession = await source('antigravity-multi').discover({ kind: 'session', provider: 'antigravity', env: { HOME: root } });
+  assert.deepEqual(defaultAgySession.map(account => account.key), ['antigravity']);
 });
 
 /** 替换 http(s).request：记录调用，按处理函数返回响应。 */
@@ -192,27 +194,60 @@ test('Codex 返回 401：不刷新令牌，auth.json 不变', async () => {
   } finally { transport.restore(); }
 });
 
-test('Antigravity 额外账号经 agy-paseo 使用官方窗口，裸 agy 会被换成包装脚本', async () => {
+test('Antigravity 额度查询：默认账号清 SSH 走钥匙串并补系统代理，隔离账号自动注入 SSH_CONNECTION', async () => {
   const dir = mkdtempSync(join(root, 'agy-'));
-  const bin = join(dir, 'agy-paseo');
+  const envLog = join(dir, 'env.txt');
+  const bin = join(dir, 'agy');
   writeFileSync(bin, `#!/bin/sh
+printf 'SSH=%s|FORCE=%s|PROXY=%s|GODEBUG=%s|HOME=%s\\n' "\${SSH_CONNECTION:-}" "\${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" "\${HTTPS_PROXY:-}" "\${GODEBUG:-}" "\${HOME:-}" > "${envLog}"
 printf '%s\\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.06,"reset_time":"2026-12-03T07:15:00Z"},{"id":"gemini-5h","name":"5h","window":"5h","remaining_fraction":0.98,"reset_time":"2026-11-27T05:15:00Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"gpt-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}'
 `);
   chmodSync(bin, 0o755);
-  const report = await source('antigravity-multi').fetch({
-    providerId: 'antigravity-cy517',
-    command: [bin],
-    homeDir: dir,
-  } as never) as any;
-  assert.equal(report.status, 'available');
-  assert.equal(report.planLabel, undefined);
-  assert.equal(report.details, undefined);
-  assert.deepEqual(report.windows.map((window: { label: string }) => window.label), [
-    'Gemini · Weekly',
-    'Gemini · 5h',
-    'Claude and GPT · Weekly',
-  ]);
-  assert.equal(report.windows[2]!.resetsAt, null);
+
+  net.setScutilRunnerForTest(() => 'HTTPSEnable : 1\nHTTPSProxy : 127.0.0.1\nHTTPSPort : 6152\n');
+  const prevSsh = process.env.SSH_CONNECTION;
+  const prevForce = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+  process.env.SSH_CONNECTION = '10.0.0.1 1 10.0.0.2 22';
+  process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+  try {
+    const defaultReport = await source('antigravity-multi').fetch({
+      providerId: 'antigravity',
+      command: [bin, 'acp'],
+      homeDir: root,
+    } as never) as any;
+    assert.equal(defaultReport.status, 'available');
+    assert.equal(defaultReport.planLabel, undefined);
+    assert.equal(defaultReport.details, undefined);
+    assert.deepEqual(defaultReport.windows.map((window: { label: string }) => window.label), [
+      'Gemini · Weekly',
+      'Gemini · 5h',
+      'Claude and GPT · Weekly',
+    ]);
+    assert.equal(defaultReport.windows[2]!.resetsAt, null);
+    assert.equal(
+      readFileSync(envLog, 'utf8').trim(),
+      `SSH=|FORCE=|PROXY=http://127.0.0.1:6152|GODEBUG=http2client=0|HOME=${root}`,
+    );
+
+    delete process.env.SSH_CONNECTION;
+    delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+    const isolatedReport = await source('antigravity-multi').fetch({
+      providerId: 'antigravity-cy517',
+      command: [bin],
+      homeDir: dir,
+    } as never) as any;
+    assert.equal(isolatedReport.status, 'available');
+    assert.equal(
+      readFileSync(envLog, 'utf8').trim(),
+      `SSH=127.0.0.1 1 127.0.0.1 22|FORCE=|PROXY=http://127.0.0.1:6152|GODEBUG=http2client=0|HOME=${dir}`,
+    );
+  } finally {
+    net.setScutilRunnerForTest(null);
+    if (prevSsh === undefined) delete process.env.SSH_CONNECTION;
+    else process.env.SSH_CONNECTION = prevSsh;
+    if (prevForce === undefined) delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+    else process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = prevForce;
+  }
 });
 
 test('Qoder 子进程立即退出：返回错误，写入已关闭的 stdin 不会抛未捕获异常', async () => {

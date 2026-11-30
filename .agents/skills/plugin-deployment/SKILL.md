@@ -17,14 +17,14 @@ description: 部署、读回或回滚 Mac mini 与 MacBook 上运行的「开发
 2. **读现有角色**：读安装目录的 `.deployment.json`，取 `role` 和 `commit`。`role` 为 `null` 时用 `compat`。没有该文件时，读安装目录的 `shared/instance.ts`。记下旧提交，回滚要用。
 3. **试运行**：在仓库的 `paseo-github-subscriptions/` 中运行 `node --experimental-strip-types scripts/deploy.ts --role <角色> --ref <提交> --dry-run`。核对输出的目录、提交和要检查的 Provider。脚本报角色不一致时停止，请用户确认后才加 `--change-role`。
 4. **部署并重载**：去掉 `--dry-run`，加 `--reload`。退出码 2 表示有会话正在运行插件托管的 Provider，重载会让这一轮失败：等这些会话空闲后重试，不绕过。脚本把旧目录保留为 `<安装目录>.prev-<时间>`；新版本放到位后，按修改时间从新到旧只保留最近 3 份 `<安装目录>.prev-*` 备份并删除其余旧备份（可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 配置保留份数，删除失败只记警告不影响部署）。
-5. **读回**：逐项满足才算完成。
+5. **读回与真机功能验收**：逐项满足才算完成（`deploy.ts` 只检查插件 `running` 与定时任务工作区模块，不代表改动功能可用）。
    - 脚本输出插件状态为 `running`；主实例或兼容实例还输出“定时任务工作区模块已运行”。
    - 安装目录 `.deployment.json` 的 `commit` 等于本次提交。
    - `paseo plugin logs github-subscriptions` 中本次重载之后没有模块注册失败或未捕获错误。
-   - 本次改动涉及的模块：用安装目录中的 `node --import ./tests/resolve-js-to-ts.mjs --experimental-strip-types scripts/rpc.ts <方法> '{}'` 读该模块的只读快照，核对新行为可见。可用方法见 `scripts/rpc-lib.ts` 的允许列表。
-6. **改机器配置**：本次改动需要改 `machine.json` 时，先备份，再按 `config/machine.example.json` 修改，重载后读回该模块的快照。两台主机的 `machine.json` 各自维护，不整份复制。
+   - 用安装目录中的 `node --import ./tests/resolve-js-to-ts.mjs --experimental-strip-types scripts/rpc.ts modules.status '{}'` 确认目标模块处于运行状态，再按 [插件验证技能](../plugin-verification/SKILL.md) 执行本次改动对应模块的**端到端真机验收**（例如额度改动必须核对 `paseo usage ls --json` 覆盖全部已启用 Provider 及跨主机 `providers.quotas.fleet` 正常返回，不以 snapshot 无报错代替真实业务输出）。
+6. **改机器配置**：本次改动需要改 `machine.json` 时，先备份，再按 `config/machine.example.json` 修改，重载后重新执行第 5 步真机验收。两台主机的 `machine.json` 各自维护，不整份复制。
 
-两台主机都完成后，把提交、主机、角色和读回结果写进 DSH 需求 Issue。
+两台主机都完成部署与真机验收后，把提交、主机、角色和验收证据写进 DSH 需求 Issue。任一主机未验收或验收失败时，不得宣称完成。
 
 ## 回滚
 

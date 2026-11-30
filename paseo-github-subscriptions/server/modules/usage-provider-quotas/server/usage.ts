@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { smartFetch } from "./net.ts";
+import { getSystemProxy, smartFetch } from "./net.ts";
 import { discoverTokenSwitchAccounts, fetchTokenHubUsage } from "./token-switch.ts";
 import {
   balanceToneFromRemaining,
@@ -181,9 +181,36 @@ function isoFromEpochMs(value: unknown): string | null {
 // 1. Antigravity Usage Source
 // ============================================================================
 
-// 官方额度来源已经覆盖这两个内置 Provider。多账号来源再报一次，用量列表会画出重复卡。
+// 官方内置 codex-usage-source 已经覆盖默认 Codex，多账号来源再报一次会画出重复卡。
+// Paseo 0.18 的内置 antigravity-provider 不再提供官方额度来源，因此默认 antigravity 也由 antigravity-multi 负责。
 function coveredByOfficialUsage(providerId: string): boolean {
-  return providerId === "codex" || providerId === "antigravity";
+  return providerId === "codex";
+}
+
+const AGY_PASSTHROUGH_ENV_KEYS = [
+  "SSH_CONNECTION",
+  "SSH_CLIENT",
+  "SSH_TTY",
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+  "GODEBUG",
+] as const;
+
+function pickAgyEnv(source: Record<string, string | undefined> | undefined): Record<string, string> {
+  const picked: Record<string, string> = {};
+  if (!source) return picked;
+  for (const key of AGY_PASSTHROUGH_ENV_KEYS) {
+    const value = source[key];
+    if (typeof value === "string" && value.length > 0) picked[key] = value;
+  }
+  return picked;
 }
 
 function discoverAntigravityAccounts(scope: UsageScope): UsageAccount[] {
@@ -191,7 +218,7 @@ function discoverAntigravityAccounts(scope: UsageScope): UsageAccount[] {
   const accounts: UsageAccount[] = [];
 
   for (const [providerId, cfg] of Object.entries(providers)) {
-    if (cfg?.enabled === false || coveredByOfficialUsage(providerId)) continue;
+    if (cfg?.enabled === false) continue;
     const cmdParts = commandArray(cfg?.command);
     const isAgy =
       providerId === "antigravity" ||
@@ -205,13 +232,18 @@ function discoverAntigravityAccounts(scope: UsageScope): UsageAccount[] {
       cfg?.env?.HOME ||
       REAL_HOME;
     const homeDir = rawHome.trim().replace(/^~(?=$|\/)/u, REAL_HOME);
-    const authPath = path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-    if (!fs.existsSync(authPath)) continue;
+    const agyDir = path.join(homeDir, ".gemini", "antigravity-cli");
+    const authPath = path.join(agyDir, "antigravity-oauth-token");
+    if (!fs.existsSync(agyDir) && !fs.existsSync(authPath)) continue;
 
     const labelEmail = cfg?.label?.match(/([\w.+-]+@[\w.-]+)/u)?.[1];
     const displayLabel = labelEmail
       ? `${labelEmail} (${providerId})`
       : cfg?.label || providerId;
+    const mergedEnv = {
+      ...pickAgyEnv(cfg?.env),
+      ...(scope.kind === "session" ? pickAgyEnv(scope.env) : {}),
+    };
 
     accounts.push({
       key: providerId,
@@ -221,9 +253,15 @@ function discoverAntigravityAccounts(scope: UsageScope): UsageAccount[] {
         providerId,
         label: displayLabel,
         email: labelEmail,
-        authPath,
+        authPath: fs.existsSync(authPath) ? authPath : undefined,
+        command: cmdParts.length > 0 ? cmdParts : undefined,
         homeDir,
-        proxyUrl: cfg?.env?.HTTPS_PROXY || cfg?.env?.HTTP_PROXY,
+        proxyUrl:
+          mergedEnv.HTTPS_PROXY ||
+          mergedEnv.https_proxy ||
+          mergedEnv.HTTP_PROXY ||
+          mergedEnv.http_proxy,
+        env: Object.keys(mergedEnv).length > 0 ? mergedEnv : undefined,
       } satisfies AccountInput as Record<string, any>,
     });
   }
@@ -286,27 +324,70 @@ function agyGroupLabel(name: string): string {
   return name.trim().replace(/(?:^|\s+)models$/i, "").trim();
 }
 
-/** 裸 agy 会读登录钥匙串。额度查询固定走 agy-paseo，由包装脚本设置 SSH_CONNECTION。 */
-function agyPaseoBinary(command: readonly string[] | undefined): string {
-  const bin = command?.[0];
-  if (bin && /(?:^|\/)agy-paseo(?:-[^/]+)?$/u.test(bin)) return bin;
-  return path.join(REAL_HOME, ".local/bin/agy-paseo");
+function isIsolatedAntigravity(input: AccountInput): boolean {
+  if (input.providerId !== "antigravity") return true;
+  return Boolean(input.homeDir && path.resolve(input.homeDir) !== path.resolve(REAL_HOME));
+}
+
+/**
+ * 解析 Antigravity 额度查询命令：
+ * - 优先使用 Provider 配置的可执行文件；
+ * - 隔离账号未配置命令时优先走 agy-paseo 包装脚本，回退 ~/.local/bin/agy 或 agy；
+ * - 默认账号未配置命令时走 ~/.local/bin/agy 或 agy（不强切 agy-paseo，避免绕开登录钥匙串）。
+ */
+function agyUsageBinary(input: AccountInput): string {
+  const configured = input.command?.[0]?.trim();
+  if (configured) return configured;
+  if (isIsolatedAntigravity(input)) {
+    const wrapper = path.join(REAL_HOME, ".local/bin/agy-paseo");
+    if (fs.existsSync(wrapper)) return wrapper;
+  }
+  const localAgy = path.join(REAL_HOME, ".local/bin/agy");
+  return fs.existsSync(localAgy) ? localAgy : "agy";
 }
 
 function agyUsageEnv(input: AccountInput): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  if (input.proxyUrl) {
-    env.HTTPS_PROXY = input.proxyUrl;
-    env.HTTP_PROXY = input.proxyUrl;
-    env.https_proxy = input.proxyUrl;
-    env.http_proxy = input.proxyUrl;
+  const isolated = isIsolatedAntigravity(input);
+  // 默认账号走登录钥匙串，先清除宿主进程可能残留的 SSH / 文件存储标记；若账号自身配置了这些变量再在下面恢复。
+  if (!isolated) {
+    delete env.SSH_CONNECTION;
+    delete env.SSH_CLIENT;
+    delete env.SSH_TTY;
+    delete env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+  }
+  for (const key of AGY_PASSTHROUGH_ENV_KEYS) {
+    const value = input.env?.[key];
+    if (typeof value === "string" && value.length > 0) env[key] = value;
+  }
+  if (isolated && !env.SSH_CONNECTION && !env.SSH_CLIENT && !env.SSH_TTY) {
+    // 隔离账号必须避开 macOS 登录钥匙串，防止串号或触发系统钥匙串弹窗。
+    env.SSH_CONNECTION = "127.0.0.1 1 127.0.0.1 22";
+  }
+  const proxyUrl =
+    input.proxyUrl ||
+    env.HTTPS_PROXY ||
+    env.https_proxy ||
+    env.HTTP_PROXY ||
+    env.http_proxy ||
+    getSystemProxy("daily-cloudcode-pa.googleapis.com") ||
+    undefined;
+  if (proxyUrl) {
+    env.HTTPS_PROXY = proxyUrl;
+    env.HTTP_PROXY = proxyUrl;
+    env.https_proxy = proxyUrl;
+    env.http_proxy = proxyUrl;
+  }
+  if (!env.GODEBUG) {
+    // 避免 Go HTTP/2 客户端经本地代理隧道发生 EOF 或超时。
+    env.GODEBUG = "http2client=0";
   }
   if (input.homeDir) env.HOME = input.homeDir;
   return env;
 }
 
 async function fetchAntigravityUsage(input: AccountInput): Promise<UsageReport> {
-  const command = agyPaseoBinary(input.command);
+  const command = agyUsageBinary(input);
   let stdout: string;
   try {
     const result = await execCommand(command, ["-p", "/usage", "--output-format", "json"], {

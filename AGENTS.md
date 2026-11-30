@@ -51,7 +51,8 @@ npm run vendor:check     # Paseo 升级后比较复制的内置插件文件
 
 以下约束由检查脚本或运行事故得出。违反时检查不一定报错，评审时逐条核对。
 
-- **Paseo 上游**：只用公开插件接口 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol`，不修改 Paseo 本体。三个包固定为同一精确版本；`paseo-plugin.json` 的 `requirements.paseo` 写最低可用版本。Paseo 升级按 [插件开发技能](.agents/skills/plugin-development/SKILL.md#paseo-升级) 处理。
+- **Paseo 上游与双向假设核对**：只用公开插件接口 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol`，不修改 Paseo 本体。三个包固定为同一精确版本；`paseo-plugin.json` 的 `requirements.paseo` 写最低可用版本。Paseo 升级按 [插件开发技能](.agents/skills/plugin-development/SKILL.md#paseo-升级) 处理，既查新增防重名，也查上游移除或改名内置能力导致的静默漏采。
+- **真机功能验证**：单测、`npm run check:paseo`、插件状态 `running` 和单条只读快照无报错，都不能代替真机端到端功能验证。每次改动或升级部署后，必须按 [插件验证技能](.agents/skills/plugin-verification/SKILL.md) 在 Mac mini 和 MacBook 分别核对受影响功能的真实业务输出；未完成真机验收或发现异常时，禁止宣称完成。
 - **打包边界**：源码只放在 `client/`、`server/`、`shared/` 和两个入口文件。`shared/` 不依赖 Node 内置模块、`server/`、`client/` 和只给单侧用的 SDK。Paseo 用 `eval` 执行服务端包，打包源码中没有 `import.meta`、`__dirname`、`__filename`。`npm run boundaries` 静态检查这些规则；`npm run check:paseo` 做真实加载。
 - **模块**：新功能写成模块，不改 `server/core/plugin.ts` 的组装顺序来实现功能。模块用 `context.services.daemon.ready()` 取共享连接，不另开本机连接。`register` 返回的清理函数停止计时器、订阅和子进程，并等已开始的写盘和通知处理结束；停止后不再写状态目录。连接守护进程的等待不能拖住插件停止。一个模块失败只停这个模块。
 - **机器配置**：主机之间不同的值放在 `machine.json` 的模块区块中，用 zod 校验并给出默认值，同时更新 `config/machine.example.json`。默认值等于改动前的行为。新模块默认关闭，用户决定默认启用时才设为 `defaultEnabled: true`。区块不合法时只停用依赖它的模块。
@@ -70,13 +71,14 @@ npm run vendor:check     # Paseo 升级后比较复制的内置插件文件
 
 ## 交付
 
-1. 从最新 `main` 建分支，一个需求一个 PR。PR 标题和描述用中文，描述写摘要、跑过的测试命令和结果、部署影响（哪台主机、是否要重载、`machine.json` 是否要改）。
+1. 从最新 `main` 建分支，一个需求一个 PR。PR 标题和描述用中文，描述写摘要、跑过的测试命令和结果、部署影响（哪台主机、是否要重载、`machine.json` 是否要改）以及按 [插件验证技能](.agents/skills/plugin-verification/SKILL.md) 确定的真机验收项。
 2. CI 的 `check` 通过后合并。改入口、导入关系、模块注册或 Paseo 版本时，合并前在 Mac 上另跑 `npm run check:paseo`。改送达、RPC 或重载行为时另跑 `npm run test:daemon`。
-3. 合并后按 [插件部署技能](.agents/skills/plugin-deployment/SKILL.md) 把 `main` 上的合并提交部署到 Mac mini 和 MacBook，读回运行状态，把部署结果写回 DSH 需求 Issue。
+3. 合并后按 [插件部署技能](.agents/skills/plugin-deployment/SKILL.md) 把 `main` 上的合并提交部署到 Mac mini 和 MacBook，并按 [插件验证技能](.agents/skills/plugin-verification/SKILL.md) 在两台主机逐项完成真实功能验收，把部署与真机验收结果写回 DSH 需求 Issue。未完成双机真机验收不得宣称交付完成。
 4. 安装目录只接收部署脚本从提交导出的文件。紧急修复也先提交，再从该提交部署。
 
 ## 技能
 
 - [plugin-development](.agents/skills/plugin-development/SKILL.md)：修改插件代码、新增模块或 RPC、改界面、Paseo 升级时使用。
 - [plugin-deployment](.agents/skills/plugin-deployment/SKILL.md)：部署、读回、回滚，以及排查运行中的插件时使用。
+- [plugin-verification](.agents/skills/plugin-verification/SKILL.md)：每次改动、部署或 Paseo 升级后在 Mac mini 和 MacBook 上做真实功能验收时使用。
 - 通用工作流技能（ODD 交付、复盘、代码评审、TDD 等）在 [deepseek-harness/.agents/skills](https://github.com/fliggy-travel-ai/deepseek-harness/tree/master/.agents/skills)。
