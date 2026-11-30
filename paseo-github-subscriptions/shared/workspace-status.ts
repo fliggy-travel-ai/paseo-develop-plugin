@@ -56,8 +56,17 @@ function agentKey(hostId: string, agentId: string): string {
   return `${hostId}:${agentId}`;
 }
 
-export function isAgentActiveWorking(agent: Pick<WorkspaceStatusAgent, 'status' | 'activeTurn'>): boolean {
-  return agent.status === 'running' || agent.status === 'initializing' || Boolean(agent.activeTurn);
+export function isAgentActiveWorking(
+  agent: Pick<WorkspaceStatusAgent, 'status' | 'activeTurn' | 'backgroundWork'>,
+): boolean {
+  if (agent.status === 'error' || agent.status === 'closed') return false;
+  const activeBackground = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
+  return (
+    agent.status === 'running' ||
+    agent.status === 'initializing' ||
+    Boolean(agent.activeTurn) ||
+    activeBackground > 0
+  );
 }
 
 /**
@@ -126,7 +135,10 @@ export function summarizeWorkspaceStatuses(input: {
       heartbeats += heartbeatsByAgent.get(key) ?? 0;
       githubSubscriptions += subscriptionsByAgent.get(key) ?? 0;
       backgroundTotal += Math.max(0, Math.floor(agent.backgroundWork?.count ?? 0));
-      backgroundRunning += Math.max(0, Math.floor(agent.backgroundWork?.runningCount ?? 0));
+      backgroundRunning += Math.max(
+        0,
+        Math.floor(agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0),
+      );
       if (isAgentActiveWorking(agent)) selfRunning = true;
     }
 
