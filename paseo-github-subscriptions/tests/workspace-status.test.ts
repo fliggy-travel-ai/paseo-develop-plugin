@@ -136,7 +136,7 @@ test('workspaceStatusService 缓存短周期快照并在停止后不再写入', 
   assert.deepEqual(afterStop.workspaces, {});
 });
 
-test('registerWorkspaceRowBadges 注册四项侧栏「显示」纯图标徽标并按状态渲染或隐藏', async () => {
+test('registerWorkspaceRowBadges 注册四项侧栏「显示」图标+数字徽标并按状态渲染或隐藏', async () => {
   const snapshot: WorkspaceStatusSnapshot = {
     updatedAt: '2026-11-30T08:00:00Z',
     partialHosts: [],
@@ -197,7 +197,7 @@ test('registerWorkspaceRowBadges 注册四项侧栏「显示」纯图标徽标�
     ],
   );
 
-  // 直接用简化 hook 调度器渲染 4 个纯图标徽标组件，核对无 label 文字、tone 和 0 计数隐藏
+  // 直接用简化 hook 调度器渲染 4 个图标+数字徽标组件，核对数字 label、tone 和 0 计数隐藏
   const internals = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: Record<string, unknown> } })
     .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const prevH = internals?.H;
@@ -223,29 +223,29 @@ test('registerWorkspaceRowBadges 注册四项侧栏「显示」纯图标徽标�
 
   const busyChildren = renderBadge(childrenItem.Component, 'ws-busy');
   assert.equal(busyChildren?.props.icon, 'Bot');
-  assert.equal(busyChildren?.props.label, undefined);
+  assert.equal(busyChildren?.props.label, '2');
   assert.equal(busyChildren?.props.tone, 'info');
   assert.equal(busyChildren?.props.accessibilityLabel, '2 个子会话运行中');
 
   const busyHb = renderBadge(hbItem.Component, 'ws-busy');
   assert.equal(busyHb?.props.icon, 'HeartPulse');
-  assert.equal(busyHb?.props.label, undefined);
+  assert.equal(busyHb?.props.label, '2');
   assert.equal(busyHb?.props.tone, 'muted');
   assert.equal(busyHb?.props.accessibilityLabel, '2 个活跃心跳');
 
   const busyBg = renderBadge(bgItem.Component, 'ws-busy');
   assert.equal(busyBg?.props.icon, 'Layers');
-  assert.equal(busyBg?.props.label, undefined);
+  assert.equal(busyBg?.props.label, '1');
   assert.equal(busyBg?.props.tone, 'info');
 
   const idleBg = renderBadge(bgItem.Component, 'ws-bg-idle');
   assert.equal(idleBg?.props.icon, 'Layers');
-  assert.equal(idleBg?.props.label, undefined);
+  assert.equal(idleBg?.props.label, '2');
   assert.equal(idleBg?.props.tone, 'muted');
 
   const busyGh = renderBadge(ghItem.Component, 'ws-busy');
   assert.equal(typeof (busyGh?.props.icon as { svg?: string })?.svg, 'string');
-  assert.equal(busyGh?.props.label, undefined);
+  assert.equal(busyGh?.props.label, '3');
   assert.equal(busyGh?.props.tone, 'muted');
   assert.equal(busyGh?.props.accessibilityLabel, '3 个 GitHub 订阅');
 
