@@ -28,6 +28,7 @@ export function installTsxAndReactNativeHooks() {
   const pluginUiSource = [
     "export const useToast = () => ({ show: () => {}, error: () => {} });",
     "export const SidebarRow = 'SidebarRow';",
+    "export const WorkspaceRowBadge = 'WorkspaceRowBadge';",
     "export const Icon = 'Icon';",
     "export const StreamedText = 'StreamedText';",
     "export const Modal = Object.assign(({ open, children }) => (open ? children : null), { Content: ({ children }) => children });",
