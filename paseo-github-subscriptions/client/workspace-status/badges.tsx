@@ -2,6 +2,7 @@ import type { PluginClientContext, PluginWorkspaceRowBadgeItemProps } from '@get
 import { WorkspaceRowBadge } from '@getpaseo/plugin/client/ui';
 import { useSyncExternalStore } from 'react';
 import type { WorkspaceRowStatus } from '../../shared/workspace-status.ts';
+import { githubIcon } from '../icons.ts';
 import type { WorkspaceStatusStore } from './store.ts';
 
 function useWorkspaceRowStatus(store: WorkspaceStatusStore, workspaceId: string): WorkspaceRowStatus | null {
@@ -10,10 +11,11 @@ function useWorkspaceRowStatus(store: WorkspaceStatusStore, workspaceId: string)
 }
 
 /**
- * 向 Paseo 原生侧栏的「显示」菜单注册三项工作区状态徽标：
+ * 向 Paseo 原生侧栏的「显示」菜单注册四项纯图标工作区状态徽标（不带文字或数字，节省行宽）：
  * - 运行中子会话（含跨主机子孙会话）
- * - 心跳（活跃代理心跳数）
- * - 后台任务（运行中或挂起的后台任务数）
+ * - 心跳（活跃代理心跳）
+ * - 后台任务（运行中蓝色、挂起灰色）
+ * - GitHub 订阅（有效监听订阅）
  */
 export function registerWorkspaceRowBadges(client: PluginClientContext, store: WorkspaceStatusStore): () => void {
   if (typeof client.addWorkspaceRowBadgeItem !== 'function') return () => {};
@@ -24,7 +26,6 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     return (
       <WorkspaceRowBadge
         icon="Bot"
-        label={String(row.runningChildren)}
         tone="info"
         accessibilityLabel={`${row.runningChildren} 个子会话运行中`}
       />
@@ -37,7 +38,6 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     return (
       <WorkspaceRowBadge
         icon="HeartPulse"
-        label={String(row.heartbeats)}
         tone="muted"
         accessibilityLabel={`${row.heartbeats} 个活跃心跳`}
       />
@@ -51,7 +51,6 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
       return (
         <WorkspaceRowBadge
           icon="Layers"
-          label={String(row.backgroundRunning)}
           tone="info"
           accessibilityLabel={`${row.backgroundRunning} 个后台任务运行中`}
         />
@@ -61,13 +60,24 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
       return (
         <WorkspaceRowBadge
           icon="Layers"
-          label={String(row.backgroundTotal)}
           tone="muted"
           accessibilityLabel={`${row.backgroundTotal} 个后台任务`}
         />
       );
     }
     return null;
+  }
+
+  function GithubSubscriptionsBadge({ workspaceId }: PluginWorkspaceRowBadgeItemProps) {
+    const row = useWorkspaceRowStatus(store, workspaceId);
+    if (!row || row.githubSubscriptions <= 0) return null;
+    return (
+      <WorkspaceRowBadge
+        icon={githubIcon}
+        tone="muted"
+        accessibilityLabel={`${row.githubSubscriptions} 个 GitHub 订阅`}
+      />
+    );
   }
 
   const removers = [
@@ -88,6 +98,12 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
       title: '后台任务',
       icon: 'Layers',
       Component: BackgroundWorkBadge,
+    }),
+    client.addWorkspaceRowBadgeItem({
+      id: 'github-subscriptions',
+      title: 'GitHub 订阅',
+      icon: githubIcon,
+      Component: GithubSubscriptionsBadge,
     }),
   ];
 

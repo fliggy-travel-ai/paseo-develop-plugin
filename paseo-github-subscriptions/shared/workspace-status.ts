@@ -1,10 +1,11 @@
 import { defineRpc } from '@getpaseo/plugin';
 import { z } from 'zod';
 
-/** 侧栏工作区状态徽标（模块 workspace.status）：展示心跳数、后台任务数与跨主机运行中子会话数。 */
+/** 侧栏工作区状态徽标（模块 workspace.status）：展示心跳、后台任务、GitHub 订阅与跨主机运行中子会话。 */
 export const WorkspaceRowStatusSchema = z.object({
   workspaceId: z.string(),
   heartbeats: z.number().int().nonnegative(),
+  githubSubscriptions: z.number().int().nonnegative().default(0),
   backgroundRunning: z.number().int().nonnegative(),
   backgroundTotal: z.number().int().nonnegative(),
   runningChildren: z.number().int().nonnegative(),
@@ -45,6 +46,12 @@ export interface WorkspaceStatusSchedule {
   target: { type: string; agentId?: string };
 }
 
+export interface WorkspaceStatusSubscription {
+  hostId?: string;
+  agentId: string;
+  expiresAt?: string | null;
+}
+
 function agentKey(hostId: string, agentId: string): string {
   return `${hostId}:${agentId}`;
 }
@@ -54,12 +61,13 @@ export function isAgentActiveWorking(agent: Pick<WorkspaceStatusAgent, 'status' 
 }
 
 /**
- * 汇总各主机工作区的运行中子会话数（含跨主机子孙会话）、活跃心跳数与后台任务数。
+ * 汇总各主机工作区的运行中子会话数（含跨主机子孙会话）、活跃心跳数、GitHub 订阅数与后台任务数。
  */
 export function summarizeWorkspaceStatuses(input: {
   selfHostId: string;
   agents: readonly WorkspaceStatusAgent[];
   schedules: readonly WorkspaceStatusSchedule[];
+  subscriptions?: readonly WorkspaceStatusSubscription[];
   nowMs?: number;
   includeAllHosts?: boolean;
 }): Record<string, WorkspaceRowStatus> {
@@ -87,6 +95,14 @@ export function summarizeWorkspaceStatuses(input: {
     heartbeatsByAgent.set(key, (heartbeatsByAgent.get(key) ?? 0) + 1);
   }
 
+  // 统计每个会话（hostId:agentId）的有效 GitHub 订阅数。
+  const subscriptionsByAgent = new Map<string, number>();
+  for (const subscription of input.subscriptions ?? []) {
+    if (subscription.expiresAt && Date.parse(subscription.expiresAt) <= nowMs) continue;
+    const key = agentKey(subscription.hostId ?? input.selfHostId, subscription.agentId);
+    subscriptionsByAgent.set(key, (subscriptionsByAgent.get(key) ?? 0) + 1);
+  }
+
   // 按工作区分组（includeAllHosts 为 true 时包含远端在线主机工作区）。
   const byWorkspace = new Map<string, WorkspaceStatusAgent[]>();
   for (const agent of activeAgents) {
@@ -100,12 +116,15 @@ export function summarizeWorkspaceStatuses(input: {
   const workspaces: Record<string, WorkspaceRowStatus> = {};
   for (const [workspaceId, wsAgents] of byWorkspace) {
     let heartbeats = 0;
+    let githubSubscriptions = 0;
     let backgroundRunning = 0;
     let backgroundTotal = 0;
     let selfRunning = false;
 
     for (const agent of wsAgents) {
-      heartbeats += heartbeatsByAgent.get(agentKey(agent.hostId, agent.id)) ?? 0;
+      const key = agentKey(agent.hostId, agent.id);
+      heartbeats += heartbeatsByAgent.get(key) ?? 0;
+      githubSubscriptions += subscriptionsByAgent.get(key) ?? 0;
       backgroundTotal += Math.max(0, Math.floor(agent.backgroundWork?.count ?? 0));
       backgroundRunning += Math.max(0, Math.floor(agent.backgroundWork?.runningCount ?? 0));
       if (isAgentActiveWorking(agent)) selfRunning = true;
@@ -138,6 +157,7 @@ export function summarizeWorkspaceStatuses(input: {
     workspaces[workspaceId] = {
       workspaceId,
       heartbeats,
+      githubSubscriptions,
       backgroundRunning,
       backgroundTotal,
       runningChildren,
