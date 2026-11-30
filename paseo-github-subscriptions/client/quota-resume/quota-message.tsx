@@ -13,9 +13,10 @@ function countdown(milliseconds: number): string {
   return `${hours}小时 ${String(minutes).padStart(2, "0")}分 ${String(remainder).padStart(2, "0")}秒`;
 }
 
-export function QuotaMessage({ item, agentId, theme, layout }: PluginTimelineItemProps<z.output<typeof quotaRow>>) {
+export function QuotaMessage({ item, agentId, theme, layout, timestamp }: PluginTimelineItemProps<z.output<typeof quotaRow>>) {
   const readStatus = useRpc(retryStatus);
   const writeEnabled = useRpc(setAutoResume);
+  const itemTimestamp = timestamp instanceof Date && Number.isFinite(timestamp.getTime()) ? timestamp.getTime() : undefined;
   const [retryAt, setRetryAt] = useState<number | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -29,7 +30,12 @@ export function QuotaMessage({ item, agentId, theme, layout }: PluginTimelineIte
     const refresh = async () => {
       const seen = toggles.current;
       try {
-        const status = await readStatus({ agentId, text: item.data.text, messageId: item.data.messageId });
+        const status = await readStatus({
+          agentId,
+          text: item.data.text,
+          messageId: item.data.messageId,
+          ...(itemTimestamp !== undefined ? { timestamp: itemTimestamp } : {}),
+        });
         if (!active) return;
         setRetryAt(status.retryAt);
         setUnavailable(false);
@@ -42,7 +48,7 @@ export function QuotaMessage({ item, agentId, theme, layout }: PluginTimelineIte
     const poll = setInterval(() => void refresh(), 10_000);
     const clock = setInterval(() => setNow(Date.now()), 1000);
     return () => { active = false; clearInterval(poll); clearInterval(clock); };
-  }, [agentId, item.data.text, item.data.messageId, readStatus]);
+  }, [agentId, item.data.text, item.data.messageId, itemTimestamp, readStatus]);
 
   const toggle = async () => {
     const next = !enabled;

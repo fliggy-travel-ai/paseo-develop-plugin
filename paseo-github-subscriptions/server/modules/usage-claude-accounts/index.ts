@@ -81,14 +81,30 @@ export const claudeAccountsModule: Module<ClaudeAccountsSection> = {
       return canResumeAgent((await client.fetchAgent(agentId))?.agent ?? null);
     };
     const service = new ResumeService({ isClaudeProvider: id => isClaudeProvider(id), directory, sources, autoResumeDefault: () => settings.read().autoResumeDefault, canResume });
-    server.handle(rpc.quotaRetryStatus, async ({ agentId, text, messageId }, { paseo }) => {
+    server.handle(rpc.quotaRetryStatus, async ({ agentId, text, messageId, timestamp }, { paseo }) => {
       const enabled = service.isEnabled(agentId);
-      const retryAt = service.retryAt(agentId);
-      if (retryAt === null) return { retryAt: null, enabled };
+      const scheduledRetryAt = service.retryAt(agentId);
+      const now = Date.now();
+      const hasFallbackHint = scheduledRetryAt === null && rpc.parseQuotaResetAt(text, timestamp ?? now) !== null;
+      if (scheduledRetryAt === null && !hasFallbackHint) return { retryAt: null, enabled };
       const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: 'tail', limit: 30 });
-      const last = page.entries.at(-1)?.item;
-      if (!last || last.type !== 'assistant_message' || last.text !== text || (messageId && last.messageId !== messageId)) return { retryAt: null, enabled };
-      return { retryAt: service.retryAt(agentId), enabled: service.isEnabled(agentId) };
+      const lastEntry = page.entries.at(-1);
+      const last = lastEntry?.item;
+      if (!last) return { retryAt: null, enabled };
+      const lastTs = typeof lastEntry.timestamp === 'string' ? Date.parse(lastEntry.timestamp) : Number.NaN;
+      const timestampMatches = timestamp === undefined || !Number.isFinite(lastTs) || lastTs === timestamp;
+      const matched = last.type === 'assistant_message'
+        ? last.text === text && (messageId ? last.messageId === messageId : timestampMatches)
+        : last.type === 'error'
+          ? !messageId && last.message === text && timestampMatches
+          : false;
+      if (!matched) return { retryAt: null, enabled };
+      const currentRetryAt = service.retryAt(agentId);
+      if (currentRetryAt !== null) return { retryAt: currentRetryAt, enabled: service.isEnabled(agentId) };
+      const referenceNow = Number.isFinite(lastTs) ? lastTs : (timestamp ?? now);
+      const parsedResetAt = rpc.parseQuotaResetAt(text, referenceNow);
+      const fallbackRetryAt = parsedResetAt !== null && parsedResetAt + 30_000 > now ? parsedResetAt + 30_000 : null;
+      return { retryAt: fallbackRetryAt, enabled: service.isEnabled(agentId) };
     });
     server.handle(rpc.quotaSetAutoResume, async ({ agentId, enabled }) => {
       service.setEnabled(agentId, enabled);
