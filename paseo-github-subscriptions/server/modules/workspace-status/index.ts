@@ -13,9 +13,10 @@ const LOCAL_CACHE_TTL_MS = 5_000;
 const REMOTE_CACHE_TTL_MS = 15_000;
 const REMOTE_TIMEOUT_MS = 5_000;
 
-interface RemoteAgentsCache {
+interface RemoteHostCache {
   at: number;
   agents: WorkspaceStatusAgent[];
+  schedules: WorkspaceStatusSchedule[];
 }
 
 export interface WorkspaceStatusPort {
@@ -64,7 +65,7 @@ export function createWorkspaceStatusPort(
   const now = options.now ?? Date.now;
   const remoteCacheTtlMs = options.remoteCacheTtlMs ?? REMOTE_CACHE_TTL_MS;
   const remoteTimeoutMs = options.remoteTimeoutMs ?? REMOTE_TIMEOUT_MS;
-  const remoteCache = new Map<string, RemoteAgentsCache>();
+  const remoteCache = new Map<string, RemoteHostCache>();
 
   return {
     async collect() {
@@ -79,6 +80,10 @@ export function createWorkspaceStatusPort(
         host => host.enabled && host.serverId && host.serverId !== selfHostId,
       );
       const agents: WorkspaceStatusAgent[] = [...localAgents];
+      const schedules: WorkspaceStatusSchedule[] = scheduleResult.schedules.map(schedule => ({
+        ...schedule,
+        hostId: selfHostId,
+      }));
       const partialHosts: string[] = [];
 
       await Promise.all(
@@ -87,16 +92,28 @@ export function createWorkspaceStatusPort(
           const cached = remoteCache.get(remoteId);
           if (cached && now() - cached.at < remoteCacheTtlMs) {
             agents.push(...cached.agents);
+            schedules.push(...cached.schedules);
             return;
           }
           try {
-            const remoteAgents = await hosts.withHost(remoteId, client =>
-              listAllAgents(client, remoteId, remoteTimeoutMs),
-            );
-            remoteCache.set(remoteId, { at: now(), agents: remoteAgents });
-            agents.push(...remoteAgents);
+            const fetched = await hosts.withHost(remoteId, async client => {
+              const [remoteAgents, remoteSchedules] = await Promise.all([
+                listAllAgents(client, remoteId, remoteTimeoutMs),
+                client.scheduleList().then(res => res.schedules).catch(() => []),
+              ]);
+              return {
+                agents: remoteAgents,
+                schedules: remoteSchedules.map(schedule => ({ ...schedule, hostId: remoteId })),
+              };
+            });
+            remoteCache.set(remoteId, { at: now(), agents: fetched.agents, schedules: fetched.schedules });
+            agents.push(...fetched.agents);
+            schedules.push(...fetched.schedules);
           } catch {
-            if (cached) agents.push(...cached.agents);
+            if (cached) {
+              agents.push(...cached.agents);
+              schedules.push(...cached.schedules);
+            }
             partialHosts.push(host.label || remoteId);
           }
         }),
@@ -105,7 +122,7 @@ export function createWorkspaceStatusPort(
       return {
         selfHostId,
         agents,
-        schedules: scheduleResult.schedules,
+        schedules,
         partialHosts,
       };
     },
@@ -138,6 +155,7 @@ export function createWorkspaceStatusService(
           agents: collected.agents,
           schedules: collected.schedules,
           nowMs: timestamp,
+          includeAllHosts: true,
         }),
         updatedAt: new Date(timestamp).toISOString(),
         partialHosts: collected.partialHosts,
