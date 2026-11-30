@@ -23,8 +23,8 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     if (!row || row.runningChildren <= 0) return null;
     return (
       <WorkspaceRowBadge
-        icon="Loader"
-        label={`${row.runningChildren} 子会话运行中`}
+        icon="Bot"
+        label={String(row.runningChildren)}
         tone="info"
         accessibilityLabel={`${row.runningChildren} 个子会话运行中`}
       />
@@ -37,7 +37,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     return (
       <WorkspaceRowBadge
         icon="HeartPulse"
-        label={`${row.heartbeats} 心跳`}
+        label={String(row.heartbeats)}
         tone="muted"
         accessibilityLabel={`${row.heartbeats} 个活跃心跳`}
       />
@@ -51,7 +51,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
       return (
         <WorkspaceRowBadge
           icon="Layers"
-          label={`${row.backgroundRunning} 后台运行中`}
+          label={String(row.backgroundRunning)}
           tone="info"
           accessibilityLabel={`${row.backgroundRunning} 个后台任务运行中`}
         />
@@ -61,7 +61,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
       return (
         <WorkspaceRowBadge
           icon="Layers"
-          label={`${row.backgroundTotal} 后台任务`}
+          label={String(row.backgroundTotal)}
           tone="muted"
           accessibilityLabel={`${row.backgroundTotal} 个后台任务`}
         />
@@ -74,7 +74,7 @@ export function registerWorkspaceRowBadges(client: PluginClientContext, store: W
     client.addWorkspaceRowBadgeItem({
       id: 'running-children',
       title: '运行中子会话',
-      icon: 'GitBranch',
+      icon: 'Bot',
       Component: RunningChildrenBadge,
     }),
     client.addWorkspaceRowBadgeItem({
