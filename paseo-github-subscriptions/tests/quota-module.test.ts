@@ -267,6 +267,10 @@ test('quotaRetryStatus 支持末尾 error 额度条目并解析重置时间，�
     assert.equal(tailResult.retryAt, Date.parse('2026-11-30T07:50:00.000Z') + 30_000);
     assert.equal(tailResult.enabled, false);
 
+    // 实时流和落盘时间戳在 5 秒容差内仍正常匹配
+    const driftedResult = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(tailTs) + 1_200 }, { paseo });
+    assert.equal(driftedResult.retryAt, Date.parse('2026-11-30T07:50:00.000Z') + 30_000);
+
     // 同文案的历史 error 条目（时间戳不同）：返回 retryAt: null，避免同一会话出现多张卡片
     const olderResult = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(olderTs) }, { paseo });
     assert.equal(olderResult.retryAt, null);
@@ -275,6 +279,13 @@ test('quotaRetryStatus 支持末尾 error 额度条目并解析重置时间，�
     now = Date.parse('2026-11-30T07:51:00.000Z');
     const expiredResult = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(tailTs) }, { paseo });
     assert.equal(expiredResult.retryAt, null);
+
+    // 末尾为 notification 类型的额度提示同样返回卡片状态
+    now = Date.parse('2026-11-30T06:46:00.000Z');
+    const notifTs = '2026-11-30T06:45:20.000Z';
+    entries.push({ item: { type: 'notification', level: 'error', message: text }, timestamp: notifTs });
+    const notifResult = await retryStatus({ agentId: 'a1', text, timestamp: Date.parse(notifTs) - 400 }, { paseo });
+    assert.equal(notifResult.retryAt, Date.parse('2026-11-30T07:50:00.000Z') + 30_000);
 
     // 末尾是 assistant_message 时按 messageId 匹配
     now = Date.parse('2026-11-30T06:46:00.000Z');
