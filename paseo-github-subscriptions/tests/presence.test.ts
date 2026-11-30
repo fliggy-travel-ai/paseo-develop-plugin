@@ -55,6 +55,13 @@ test('classifyAudience 与 ownerOnlyReason：按优先级识别 7 类仅限本�
     }),
     { ownerOnly: true, category: 'daily_task', reason: '每日任务弹窗须 Yang 本人查看' },
   );
+  for (const title of ['【每周】产品交互文案易用性分析', '【每月】月度复盘汇总']) {
+    assert.deepEqual(
+      classifyAudience([{ ...prompt, question: '请确认继续执行吗？' }], { workspaceTitle: title }),
+      { ownerOnly: true, category: 'daily_task', reason: '周期任务弹窗须 Yang 本人查看' },
+      title,
+    );
+  }
   assert.equal(
     classifyAudience([prompt], { agentLabels: { 'paseo.schedule-id': 'sched_daily_1' } }).category,
     'daily_task',
