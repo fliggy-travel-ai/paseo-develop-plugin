@@ -24,11 +24,15 @@ test('定时任务模块关闭或出错时，部署验收失败', async () => {
   }
 });
 
-test('工作区验收读回置顶时间和每日标题', async () => {
+test('工作区验收读回置顶时间和每日/每周/每月标题', async () => {
+  for (const title of ['【每日】产品反馈分析', '【每周】产品交互文案易用性分析', '【每月】月度复盘']) {
+    const sample = fixture();
+    sample.workspace.title = title;
+    assert.deepEqual(await checkScheduleWorkspaces(sample.client, sample.workspace.id), {
+      module: 'running', workspaceId: sample.workspace.id, title, pinnedAt: sample.workspace.pinnedAt,
+    });
+  }
   const sample = fixture();
-  assert.deepEqual(await checkScheduleWorkspaces(sample.client, sample.workspace.id), {
-    module: 'running', workspaceId: sample.workspace.id, title: sample.workspace.title, pinnedAt: sample.workspace.pinnedAt,
-  });
   sample.workspace.pinnedAt = null;
   await assert.rejects(checkScheduleWorkspaces(sample.client, sample.workspace.id), /尚未置顶/);
   sample.workspace.pinnedAt = 'now'; sample.workspace.title = '产品反馈分析';

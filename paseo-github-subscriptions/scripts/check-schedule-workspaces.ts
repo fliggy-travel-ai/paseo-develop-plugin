@@ -26,7 +26,7 @@ export async function checkScheduleWorkspaces(client: Client, workspaceId?: stri
     if (workspace) {
       if (!workspace.pinnedAt) throw new ScheduleWorkspaceCheckError('指定的定时任务工作区尚未置顶', true);
       const title = workspace.title ?? workspace.name;
-      if (!title?.startsWith('【每日】')) throw new ScheduleWorkspaceCheckError('指定的定时任务工作区尚未同步每日任务标题', true);
+      if (!/^【(?:每日|每周|每月)】/.test(title ?? '')) throw new ScheduleWorkspaceCheckError('指定的定时任务工作区尚未同步周期任务标题', true);
       return { module: module.state, workspaceId, title, pinnedAt: workspace.pinnedAt };
     }
     if (!page.pageInfo.hasMore) break;
