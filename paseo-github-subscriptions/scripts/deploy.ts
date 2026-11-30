@@ -2,13 +2,13 @@
  * 部署开发自动化插件的一个实例。
  *
  *   node --experimental-strip-types scripts/deploy.ts --role main|provider|compat --ref <标签或提交> \
- *     [--target <部署目录>] [--install] [--reload] [--host <守护进程>] [--paseo <paseo 命令路径>] [--change-role] [--dry-run]
+ *     [--target <部署目录>] [--install] [--reload] [--host <守护进程>] [--paseo <paseo 命令路径>] [--keep-backups <数量>] [--change-role] [--dry-run]
  *
  * 步骤：
  * 1. 从 `--ref` 用 git archive 导出 paseo-github-subscriptions 到临时目录；
  * 2. 写角色文件 shared/instance.ts 和 .deployment.json，安装运行依赖；
  * 3. 检查旧实例和新实例托管的 Provider 有没有运行中的轮次；要重载且有运行中轮次时停止，不替换目录；
- * 4. 旧目录改名为 `<目录>.prev-<时间>`，新目录放到位；
+ * 4. 旧目录改名为 `<目录>.prev-<时间>`，新目录放到位，并按修改时间从新到旧只保留最近 N 份旧备份（默认 3，可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 配置；删除失败只记警告）；
  * 5. `--install`：插件未安装时安装到这个目录；`--reload`：重载插件并检查状态。
  *
  * 默认目录：main → ~/.paseo/local-plugins/github-subscriptions；provider → ~/.paseo/local-plugins/dev-automation-providers。
@@ -19,7 +19,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDeployArgs, assertRoleChange, pluginIdFor, providersHostedBy, readRoleFile, roleFileContent, runningTurns, type AgentRow, type DeployOptions } from './deploy-lib.ts';
+import { parseDeployArgs, assertRoleChange, pluginIdFor, providersHostedBy, prunePreviousBackups, readRoleFile, roleFileContent, runningTurns, type AgentRow, type DeployOptions } from './deploy-lib.ts';
 import { checkScheduleHost } from './check-schedule-workspaces.ts';
 
 const PLUGIN_DIRECTORY = 'paseo-github-subscriptions';
@@ -38,7 +38,7 @@ function installedRole(target: string) {
 }
 
 async function main() {
-  const options = parseDeployArgs(process.argv.slice(2), homedir());
+  const options = parseDeployArgs(process.argv.slice(2), homedir(), process.env);
   const repo = run('git', ['rev-parse', '--show-toplevel'], dirname(fileURLToPath(import.meta.url))).trim();
   const commit = run('git', ['rev-parse', '--verify', `${options.ref}^{commit}`], repo).trim();
   const pluginId = pluginIdFor(options.role);
@@ -84,6 +84,9 @@ async function main() {
   }
   renameSync(staging, options.target);
   console.log(`已放到 ${options.target}`);
+  const pruned = prunePreviousBackups(options.target, options.keepBackups);
+  for (const warning of pruned.warnings) console.warn(`警告：${warning}`);
+  if (pruned.removed.length) console.log(`已清理 ${pruned.removed.length} 份旧备份，保留最近 ${pruned.kept.length} 份`);
 
   const listed = () => (JSON.parse(paseo(options, ['plugin', 'ls', '--json'])) as { id: string; path: string; status: string }[]).find(plugin => plugin.id === pluginId);
   if (options.install || options.reload) {

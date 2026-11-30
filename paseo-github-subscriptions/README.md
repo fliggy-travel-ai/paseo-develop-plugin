@@ -72,7 +72,7 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 - **两个实例**：角色由 `shared/instance.ts` 决定。仓库中为 `null`（兼容模式：按 main 处理并保留云端会话）。部署脚本在部署目录中写入 `'main'` 或 `'provider'`：
   - `main`（安装 ID `github-subscriptions`）：页面和除 Provider 以外的全部模块。云端程序写死调用这个 ID，所以主实例保留云端会话的 RPC 并转给 Provider 实例。
   - `provider`（安装 ID `dev-automation-providers`）：只注册 Provider 模块，状态写到 `~/.paseo/github-subscriptions/providers/`，不注册任何界面。
-- **部署**：`node --experimental-strip-types scripts/deploy.ts --role main|provider|compat --ref <标签或提交> [--install] [--reload]`。重载前检查旧实例和新实例托管的 Provider 有没有运行中轮次，有就停止。目标目录的现有角色与目标角色不同时停止；确认变更后可加 `--change-role`。`compat` 保持角色文件为 null。
+- **部署**：`node --experimental-strip-types scripts/deploy.ts --role main|provider|compat --ref <标签或提交> [--install] [--reload] [--keep-backups <数量>]`。重载前检查旧实例和新实例托管的 Provider 有没有运行中轮次，有就停止。目标目录的现有角色与目标角色不同时停止；确认变更后可加 `--change-role`。`compat` 保持角色文件为 null。新版本放到位后按修改时间从新到旧保留最近 3 份 `.prev-*` 备份（可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 调整）并删除多余备份。
 - **提交前扫描**：`npm run scan`（已包含在 `npm run check`），命中邮箱、Apple 隐藏邮箱、webhook 地址或令牌格式时失败。测试数据所在行写 `scan-allow`。
 
 ## 开发检查

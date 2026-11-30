@@ -16,7 +16,7 @@ description: 部署、读回或回滚 Mac mini 与 MacBook 上运行的「开发
 1. **确认提交**：在临时检出中运行 `git fetch origin`，再运行 `git merge-base --is-ancestor <提交> origin/main`。退出码不为 0 时停止：只部署 `main` 上的提交。
 2. **读现有角色**：读安装目录的 `.deployment.json`，取 `role` 和 `commit`。`role` 为 `null` 时用 `compat`。没有该文件时，读安装目录的 `shared/instance.ts`。记下旧提交，回滚要用。
 3. **试运行**：在仓库的 `paseo-github-subscriptions/` 中运行 `node --experimental-strip-types scripts/deploy.ts --role <角色> --ref <提交> --dry-run`。核对输出的目录、提交和要检查的 Provider。脚本报角色不一致时停止，请用户确认后才加 `--change-role`。
-4. **部署并重载**：去掉 `--dry-run`，加 `--reload`。退出码 2 表示有会话正在运行插件托管的 Provider，重载会让这一轮失败：等这些会话空闲后重试，不绕过。脚本把旧目录保留为 `<安装目录>.prev-<时间>`。
+4. **部署并重载**：去掉 `--dry-run`，加 `--reload`。退出码 2 表示有会话正在运行插件托管的 Provider，重载会让这一轮失败：等这些会话空闲后重试，不绕过。脚本把旧目录保留为 `<安装目录>.prev-<时间>`；新版本放到位后，按修改时间从新到旧只保留最近 3 份 `<安装目录>.prev-*` 备份并删除其余旧备份（可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 配置保留份数，删除失败只记警告不影响部署）。
 5. **读回**：逐项满足才算完成。
    - 脚本输出插件状态为 `running`；主实例或兼容实例还输出“定时任务工作区模块已运行”。
    - 安装目录 `.deployment.json` 的 `commit` 等于本次提交。
