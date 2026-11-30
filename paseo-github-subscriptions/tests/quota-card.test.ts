@@ -65,6 +65,7 @@ test('registerQuotaResume 同时转换 error 和 assistant_message 额度提示�
     [
       { id: 'quota-resume', itemType: 'assistant_message' },
       { id: 'quota-resume-error', itemType: 'error' },
+      { id: 'quota-resume-notification', itemType: 'notification' },
     ],
   );
   assert.equal(fake.renderers.length, 1);
@@ -81,6 +82,20 @@ test('registerQuotaResume 同时转换 error 和 assistant_message 额度提示�
     }],
   });
   assert.equal(quotaRow.safeParse(errorTransformed.items[0].data).success, true);
+
+  const notificationTransformed = runHostTransform(fake.transformers, {
+    type: 'notification',
+    level: 'error',
+    message: errorText,
+  });
+  assert.deepEqual(notificationTransformed, {
+    items: [{
+      type: 'plugin',
+      kind: 'quota-resume',
+      version: 1,
+      data: { text: errorText, phase: 'complete' },
+    }],
+  });
 
   const prefixedErrorText = `[System Error] ${errorText}`;
   const prefixedTransformed = runHostTransform(fake.transformers, { type: 'error', message: prefixedErrorText });
@@ -102,8 +117,9 @@ test('registerQuotaResume 同时转换 error 和 assistant_message 额度提示�
   });
   assert.equal(quotaRow.safeParse(assistantTransformed.items[0].data).success, true);
 
-  // 不含额度提示的 error 和 assistant_message 保持原样
+  // 不含额度提示的 error、notification 和 assistant_message 保持原样
   assert.equal(runHostTransform(fake.transformers, { type: 'error', message: 'Connection reset by peer' }), undefined);
+  assert.equal(runHostTransform(fake.transformers, { type: 'notification', level: 'info', message: 'Connected' }), undefined);
   assert.equal(runHostTransform(fake.transformers, { type: 'error', message: "You've hit your weekly limit · resets Mon 3pm" }), undefined);
   assert.equal(runHostTransform(fake.transformers, { type: 'assistant_message', text: '任务已完成' }), undefined);
 
@@ -117,8 +133,25 @@ test('registerQuotaResume 同时转换 error 和 assistant_message 额度提示�
   assert.deepEqual(fake.removed, [
     'transformer:quota-resume',
     'transformer:quota-resume-error',
+    'transformer:quota-resume-notification',
     'renderer:quota-resume',
   ]);
+});
+
+test('registerQuotaResume 在重载瞬间 modules.status 暂时失败时会重试并成功注册', async () => {
+  const fake = createFakeClient('running');
+  let calls = 0;
+  fake.client.rpc = async () => {
+    calls += 1;
+    if (calls < 3) throw new Error('reloading');
+    return { modules: [{ id: 'usage.claudeAccounts', state: 'running' }] };
+  };
+  const dispose = registerQuotaResume(fake.client as never, { retryDelayMs: 5, maxAttempts: 5 });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(calls, 3);
+  assert.equal(fake.transformers.length, 3);
+  assert.equal(fake.renderers.length, 1);
+  dispose();
 });
 
 test('usage.claudeAccounts 未运行时不注册额度不足卡片转换器，避免与旧插件重复出卡', async () => {

@@ -92,10 +92,10 @@ export const claudeAccountsModule: Module<ClaudeAccountsSection> = {
       const last = lastEntry?.item;
       if (!last) return { retryAt: null, enabled };
       const lastTs = typeof lastEntry.timestamp === 'string' ? Date.parse(lastEntry.timestamp) : Number.NaN;
-      const timestampMatches = timestamp === undefined || !Number.isFinite(lastTs) || lastTs === timestamp;
+      const timestampMatches = timestamp === undefined || !Number.isFinite(lastTs) || Math.abs(lastTs - timestamp) <= 5_000;
       const matched = last.type === 'assistant_message'
         ? last.text === text && (messageId ? last.messageId === messageId : timestampMatches)
-        : last.type === 'error'
+        : (last.type === 'error' || last.type === 'notification')
           ? !messageId && last.message === text && timestampMatches
           : false;
       if (!matched) return { retryAt: null, enabled };
