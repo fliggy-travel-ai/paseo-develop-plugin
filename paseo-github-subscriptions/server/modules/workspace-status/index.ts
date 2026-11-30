@@ -1,10 +1,13 @@
 import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
+import { MAIN_PLUGIN_ID } from '../../../shared/instances.ts';
+import { SnapshotSchema } from '../../../shared/model.ts';
 import {
   summarizeWorkspaceStatuses,
   workspaceStatusSnapshot,
   type WorkspaceStatusAgent,
   type WorkspaceStatusSchedule,
   type WorkspaceStatusSnapshot,
+  type WorkspaceStatusSubscription,
 } from '../../../shared/workspace-status.ts';
 import type { PresenceHosts } from '../../presence-port.ts';
 import { isMainInstance, mainOf, type Module } from '../types.ts';
@@ -17,6 +20,7 @@ interface RemoteHostCache {
   at: number;
   agents: WorkspaceStatusAgent[];
   schedules: WorkspaceStatusSchedule[];
+  subscriptions: WorkspaceStatusSubscription[];
 }
 
 export interface WorkspaceStatusPort {
@@ -24,6 +28,7 @@ export interface WorkspaceStatusPort {
     selfHostId: string;
     agents: WorkspaceStatusAgent[];
     schedules: WorkspaceStatusSchedule[];
+    subscriptions?: WorkspaceStatusSubscription[];
     partialHosts: string[];
   }>;
 }
@@ -60,7 +65,12 @@ async function listAllAgents(client: DaemonClient, hostId: string, timeout: numb
 export function createWorkspaceStatusPort(
   origin: DaemonClient,
   hosts: PresenceHosts,
-  options: { now?: () => number; remoteCacheTtlMs?: number; remoteTimeoutMs?: number } = {},
+  options: {
+    now?: () => number;
+    remoteCacheTtlMs?: number;
+    remoteTimeoutMs?: number;
+    readLocalSubscriptions?: () => Promise<WorkspaceStatusSubscription[]>;
+  } = {},
 ): WorkspaceStatusPort {
   const now = options.now ?? Date.now;
   const remoteCacheTtlMs = options.remoteCacheTtlMs ?? REMOTE_CACHE_TTL_MS;
@@ -71,9 +81,10 @@ export function createWorkspaceStatusPort(
     async collect() {
       const directory = await origin.listHosts();
       const selfHostId = directory.self.serverId;
-      const [localAgents, scheduleResult] = await Promise.all([
+      const [localAgents, scheduleResult, localSubscriptions] = await Promise.all([
         listAllAgents(origin, selfHostId, 15_000),
         origin.scheduleList(),
+        options.readLocalSubscriptions ? options.readLocalSubscriptions().catch(() => []) : Promise.resolve([]),
       ]);
 
       const enabledRemotes = directory.hosts.filter(
@@ -84,6 +95,10 @@ export function createWorkspaceStatusPort(
         ...schedule,
         hostId: selfHostId,
       }));
+      const subscriptions: WorkspaceStatusSubscription[] = localSubscriptions.map(sub => ({
+        ...sub,
+        hostId: sub.hostId ?? selfHostId,
+      }));
       const partialHosts: string[] = [];
 
       await Promise.all(
@@ -93,26 +108,45 @@ export function createWorkspaceStatusPort(
           if (cached && now() - cached.at < remoteCacheTtlMs) {
             agents.push(...cached.agents);
             schedules.push(...cached.schedules);
+            subscriptions.push(...cached.subscriptions);
             return;
           }
           try {
             const fetched = await hosts.withHost(remoteId, async client => {
-              const [remoteAgents, remoteSchedules] = await Promise.all([
+              const [remoteAgents, remoteSchedules, remoteSubscriptions] = await Promise.all([
                 listAllAgents(client, remoteId, remoteTimeoutMs),
                 client.scheduleList().then(res => res.schedules).catch(() => []),
+                client
+                  .invokePluginRpc(MAIN_PLUGIN_ID, 'subscriptions.snapshot', {})
+                  .then(raw =>
+                    SnapshotSchema.parse(raw).subscriptions.map(sub => ({
+                      hostId: remoteId,
+                      agentId: sub.agentId,
+                      expiresAt: sub.expiresAt,
+                    })),
+                  )
+                  .catch(() => []),
               ]);
               return {
                 agents: remoteAgents,
                 schedules: remoteSchedules.map(schedule => ({ ...schedule, hostId: remoteId })),
+                subscriptions: remoteSubscriptions,
               };
             });
-            remoteCache.set(remoteId, { at: now(), agents: fetched.agents, schedules: fetched.schedules });
+            remoteCache.set(remoteId, {
+              at: now(),
+              agents: fetched.agents,
+              schedules: fetched.schedules,
+              subscriptions: fetched.subscriptions,
+            });
             agents.push(...fetched.agents);
             schedules.push(...fetched.schedules);
+            subscriptions.push(...fetched.subscriptions);
           } catch {
             if (cached) {
               agents.push(...cached.agents);
               schedules.push(...cached.schedules);
+              subscriptions.push(...cached.subscriptions);
             }
             partialHosts.push(host.label || remoteId);
           }
@@ -123,6 +157,7 @@ export function createWorkspaceStatusPort(
         selfHostId,
         agents,
         schedules,
+        subscriptions,
         partialHosts,
       };
     },
@@ -154,6 +189,7 @@ export function createWorkspaceStatusService(
           selfHostId: collected.selfHostId,
           agents: collected.agents,
           schedules: collected.schedules,
+          subscriptions: collected.subscriptions,
           nowMs: timestamp,
           includeAllHosts: true,
         }),
@@ -177,7 +213,7 @@ export function createWorkspaceStatusService(
   };
 }
 
-/** 侧栏工作区状态徽标：供原生侧栏「显示」菜单展示运行中子会话数、心跳数与后台任务数。 */
+/** 侧栏工作区状态徽标：供原生侧栏「显示」菜单展示运行中子会话、心跳、后台任务与 GitHub 订阅图标。 */
 export const workspaceStatusModule: Module = {
   id: 'workspace.status',
   label: '侧栏工作区状态',
@@ -185,10 +221,20 @@ export const workspaceStatusModule: Module = {
   appliesTo: isMainInstance,
   register(context) {
     const main = mainOf(context);
+    const readLocalSubscriptions = async (): Promise<WorkspaceStatusSubscription[]> => {
+      if (!main.isModuleRunning('github', context.machine, true)) return [];
+      const runtime = await main.github().catch(() => null);
+      if (!runtime) return [];
+      return runtime.storage.state.subscriptions.map(sub => ({
+        agentId: sub.agentId,
+        expiresAt: sub.expiresAt,
+      }));
+    };
     let portPromise: Promise<WorkspaceStatusPort> | null = null;
     const service = createWorkspaceStatusService(() => {
       portPromise ??= Promise.all([context.services.daemon.ready(), main.readyHosts()]).then(
-        ([connection, hosts]) => createWorkspaceStatusPort(connection.client, hosts),
+        ([connection, hosts]) =>
+          createWorkspaceStatusPort(connection.client, hosts, { readLocalSubscriptions }),
       ).catch(error => {
         portPromise = null;
         throw error;

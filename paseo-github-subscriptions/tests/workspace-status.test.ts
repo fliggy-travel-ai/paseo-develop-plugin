@@ -73,11 +73,17 @@ test('summarizeWorkspaceStatuses 准确统计本机与跨主机运行中子孙�
       { status: 'paused', target: { type: 'agent', agentId: 'main-1' } },
       { status: 'active', target: { type: 'new-agent' } },
     ],
+    subscriptions: [
+      { hostId: 'srv_mini', agentId: 'main-1', expiresAt: null },
+      { hostId: 'srv_mini', agentId: 'main-1', expiresAt: '2026-12-01T00:00:00Z' },
+      { hostId: 'srv_mini', agentId: 'main-1', expiresAt: '2026-11-30T07:00:00Z' }, // 已过期
+    ],
   });
 
   assert.deepEqual(result['ws-1'], {
     workspaceId: 'ws-1',
     heartbeats: 1,
+    githubSubscriptions: 2,
     backgroundRunning: 1,
     backgroundTotal: 2,
     runningChildren: 2,
@@ -87,6 +93,7 @@ test('summarizeWorkspaceStatuses 准确统计本机与跨主机运行中子孙�
   assert.deepEqual(result['ws-2'], {
     workspaceId: 'ws-2',
     heartbeats: 0,
+    githubSubscriptions: 0,
     backgroundRunning: 0,
     backgroundTotal: 1,
     runningChildren: 0,
@@ -129,7 +136,7 @@ test('workspaceStatusService 缓存短周期快照并在停止后不再写入', 
   assert.deepEqual(afterStop.workspaces, {});
 });
 
-test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状态渲染或隐藏', async () => {
+test('registerWorkspaceRowBadges 注册四项侧栏「显示」纯图标徽标并按状态渲染或隐藏', async () => {
   const snapshot: WorkspaceStatusSnapshot = {
     updatedAt: '2026-11-30T08:00:00Z',
     partialHosts: [],
@@ -137,6 +144,7 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
       'ws-busy': {
         workspaceId: 'ws-busy',
         heartbeats: 2,
+        githubSubscriptions: 3,
         backgroundRunning: 1,
         backgroundTotal: 3,
         runningChildren: 2,
@@ -146,6 +154,7 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
       'ws-bg-idle': {
         workspaceId: 'ws-bg-idle',
         heartbeats: 0,
+        githubSubscriptions: 0,
         backgroundRunning: 0,
         backgroundTotal: 2,
         runningChildren: 0,
@@ -155,6 +164,7 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
       'ws-quiet': {
         workspaceId: 'ws-quiet',
         heartbeats: 0,
+        githubSubscriptions: 0,
         backgroundRunning: 0,
         backgroundTotal: 0,
         runningChildren: 0,
@@ -183,10 +193,11 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
       { id: 'running-children', title: '运行中子会话' },
       { id: 'heartbeats', title: '心跳' },
       { id: 'background-work', title: '后台任务' },
+      { id: 'github-subscriptions', title: 'GitHub 订阅' },
     ],
   );
 
-  // 直接用简化 hook 调度器渲染 3 个徽标组件，核对文案、tone 和 0 计数隐藏
+  // 直接用简化 hook 调度器渲染 4 个纯图标徽标组件，核对无 label 文字、tone 和 0 计数隐藏
   const internals = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: Record<string, unknown> } })
     .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const prevH = internals?.H;
@@ -197,13 +208,14 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
       };
     }
     try {
-      return (Component as (props: { workspaceId: string }) => React.ReactElement<{ icon?: string; label?: string; tone?: string }> | null)({ workspaceId });
+      return (Component as (props: { workspaceId: string }) => React.ReactElement<{ icon?: unknown; label?: string; tone?: string; accessibilityLabel?: string }> | null)({ workspaceId });
     } finally {
       if (internals && prevH) internals.H = prevH;
     }
   };
 
-  const [childrenItem, hbItem, bgItem] = registered as [
+  const [childrenItem, hbItem, bgItem, ghItem] = registered as [
+    typeof registered[number],
     typeof registered[number],
     typeof registered[number],
     typeof registered[number],
@@ -211,33 +223,43 @@ test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状�
 
   const busyChildren = renderBadge(childrenItem.Component, 'ws-busy');
   assert.equal(busyChildren?.props.icon, 'Bot');
-  assert.equal(busyChildren?.props.label, '2');
+  assert.equal(busyChildren?.props.label, undefined);
   assert.equal(busyChildren?.props.tone, 'info');
+  assert.equal(busyChildren?.props.accessibilityLabel, '2 个子会话运行中');
 
   const busyHb = renderBadge(hbItem.Component, 'ws-busy');
   assert.equal(busyHb?.props.icon, 'HeartPulse');
-  assert.equal(busyHb?.props.label, '2');
+  assert.equal(busyHb?.props.label, undefined);
   assert.equal(busyHb?.props.tone, 'muted');
+  assert.equal(busyHb?.props.accessibilityLabel, '2 个活跃心跳');
 
   const busyBg = renderBadge(bgItem.Component, 'ws-busy');
   assert.equal(busyBg?.props.icon, 'Layers');
-  assert.equal(busyBg?.props.label, '1');
+  assert.equal(busyBg?.props.label, undefined);
   assert.equal(busyBg?.props.tone, 'info');
 
   const idleBg = renderBadge(bgItem.Component, 'ws-bg-idle');
   assert.equal(idleBg?.props.icon, 'Layers');
-  assert.equal(idleBg?.props.label, '2');
+  assert.equal(idleBg?.props.label, undefined);
   assert.equal(idleBg?.props.tone, 'muted');
+
+  const busyGh = renderBadge(ghItem.Component, 'ws-busy');
+  assert.equal(typeof (busyGh?.props.icon as { svg?: string })?.svg, 'string');
+  assert.equal(busyGh?.props.label, undefined);
+  assert.equal(busyGh?.props.tone, 'muted');
+  assert.equal(busyGh?.props.accessibilityLabel, '3 个 GitHub 订阅');
 
   assert.equal(renderBadge(childrenItem.Component, 'ws-quiet'), null);
   assert.equal(renderBadge(hbItem.Component, 'ws-quiet'), null);
   assert.equal(renderBadge(bgItem.Component, 'ws-quiet'), null);
+  assert.equal(renderBadge(ghItem.Component, 'ws-quiet'), null);
 
   // 确认 getRow 返回准确数据
   const row: WorkspaceRowStatus | null = store.getRow('ws-busy');
   assert.equal(row?.runningChildren, 2);
+  assert.equal(row?.githubSubscriptions, 3);
 
   disposeBadges();
   store.dispose();
-  assert.deepEqual(removed, ['running-children', 'heartbeats', 'background-work']);
+  assert.deepEqual(removed, ['running-children', 'heartbeats', 'background-work', 'github-subscriptions']);
 });

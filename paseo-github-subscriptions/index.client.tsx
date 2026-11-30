@@ -13,7 +13,6 @@ import { createHeartbeatsPanel } from './client/heartbeats/panel.tsx';
 import { createHeartbeatPills, HEARTBEATS_PANEL_ID } from './client/heartbeats/pills.ts';
 import { createHeartbeatStore } from './client/heartbeats/store.ts';
 import { registerWorkspaceRowBadges } from './client/workspace-status/badges.tsx';
-import { registerOrderedSidebarView } from './client/workspace-status/sidebar-view.tsx';
 import { createWorkspaceStatusStore } from './client/workspace-status/store.ts';
 import { INSTANCE_ROLE } from './shared/instance.ts';
 import { resolveInstance } from './shared/instances.ts';
@@ -111,7 +110,6 @@ export default function contribute(client: PluginClientContext) {
   const heartbeatPills = createHeartbeatPills(client, heartbeatStore);
   const workspaceStatusStore = createWorkspaceStatusStore(client);
   const workspaceRowBadges = registerWorkspaceRowBadges(client, workspaceStatusStore);
-  const orderedSidebarView = registerOrderedSidebarView(client, workspaceStatusStore);
   const quotaResume = registerQuotaResume(client);
   store.start();
   control.start();
@@ -121,7 +119,6 @@ export default function contribute(client: PluginClientContext) {
     pills.dispose();
     heartbeatPills.dispose();
     workspaceRowBadges();
-    orderedSidebarView();
     workspaceStatusStore.dispose();
     quotaResume();
     store.dispose();
