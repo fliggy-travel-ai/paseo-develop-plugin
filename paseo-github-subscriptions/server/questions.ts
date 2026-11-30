@@ -208,6 +208,9 @@ export function classifyAudience(prompts: QuestionPrompt[], options?: OwnerOnlyO
   ) {
     return { ownerOnly: true, category: 'daily_task', reason: '每日任务弹窗须 Yang 本人查看' };
   }
+  if (workspaceTitle.startsWith('【每周') || workspaceTitle.startsWith('【每月')) {
+    return { ownerOnly: true, category: 'daily_task', reason: '周期任务弹窗须 Yang 本人查看' };
+  }
 
   const texts = prompts.map(prompt =>
     [prompt.question, prompt.header ?? '', ...prompt.options.flatMap(option => [option.label, option.description])].join('\n'),
