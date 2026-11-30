@@ -12,6 +12,8 @@ import { bind, type Env } from './client/ui.tsx';
 import { createHeartbeatsPanel } from './client/heartbeats/panel.tsx';
 import { createHeartbeatPills, HEARTBEATS_PANEL_ID } from './client/heartbeats/pills.ts';
 import { createHeartbeatStore } from './client/heartbeats/store.ts';
+import { registerWorkspaceRowBadges } from './client/workspace-status/badges.tsx';
+import { createWorkspaceStatusStore } from './client/workspace-status/store.ts';
 import { INSTANCE_ROLE } from './shared/instance.ts';
 import { resolveInstance } from './shared/instances.ts';
 
@@ -106,6 +108,8 @@ export default function contribute(client: PluginClientContext) {
   ].filter((remove): remove is NonNullable<typeof remove> => typeof remove === 'function');
   const pills = createPills(client, store, bind(env, PillPopover));
   const heartbeatPills = createHeartbeatPills(client, heartbeatStore);
+  const workspaceStatusStore = createWorkspaceStatusStore(client);
+  const workspaceRowBadges = registerWorkspaceRowBadges(client, workspaceStatusStore);
   const quotaResume = registerQuotaResume(client);
   store.start();
   control.start();
@@ -114,6 +118,8 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     pills.dispose();
     heartbeatPills.dispose();
+    workspaceRowBadges();
+    workspaceStatusStore.dispose();
     quotaResume();
     store.dispose();
     control.dispose();

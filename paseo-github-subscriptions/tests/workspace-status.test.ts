@@ -1,0 +1,239 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import {
+  summarizeWorkspaceStatuses,
+  type WorkspaceRowStatus,
+  type WorkspaceStatusSnapshot,
+} from '../shared/workspace-status.ts';
+import { createWorkspaceStatusService } from '../server/modules/workspace-status/index.ts';
+import { createWorkspaceStatusStore } from '../client/workspace-status/store.ts';
+import { installTsxAndReactNativeHooks } from './ui/presence-panel.ts';
+
+installTsxAndReactNativeHooks();
+const { registerWorkspaceRowBadges } = await import('../client/workspace-status/badges.tsx');
+
+test('summarizeWorkspaceStatuses 准确统计本机与跨主机运行中子孙会话、活跃心跳和后台任务', () => {
+  const nowMs = Date.parse('2026-11-30T08:00:00Z');
+  const result = summarizeWorkspaceStatuses({
+    selfHostId: 'srv_mini',
+    nowMs,
+    agents: [
+      {
+        id: 'main-1',
+        hostId: 'srv_mini',
+        workspaceId: 'ws-1',
+        status: 'idle',
+        backgroundWork: { count: 2, runningCount: 1 },
+      },
+      // 同工作区子会话（运行中）
+      {
+        id: 'child-local',
+        hostId: 'srv_mini',
+        workspaceId: 'ws-1',
+        status: 'running',
+        labels: { 'paseo.parent-agent-id': 'main-1' },
+      },
+      // 跨主机子会话（运行中）+ 孙会话（空闲）
+      {
+        id: 'child-remote',
+        hostId: 'srv_mbp',
+        workspaceId: 'ws-remote',
+        status: 'idle',
+        activeTurn: { turnId: 't1' },
+        labels: { 'paseo.parent-agent-id': 'main-1', 'paseo.parent-server-id': 'srv_mini' },
+      },
+      {
+        id: 'grandchild-remote',
+        hostId: 'srv_mbp',
+        workspaceId: 'ws-remote-2',
+        status: 'idle',
+        labels: { 'paseo.parent-agent-id': 'child-remote', 'paseo.parent-server-id': 'srv_mbp' },
+      },
+      // 已归档子会话不计入
+      {
+        id: 'child-archived',
+        hostId: 'srv_mbp',
+        status: 'running',
+        archivedAt: '2026-11-30T07:00:00Z',
+        labels: { 'paseo.parent-agent-id': 'main-1', 'paseo.parent-server-id': 'srv_mini' },
+      },
+      // 另一个工作区：无子会话、有 1 挂起后台任务
+      {
+        id: 'main-2',
+        hostId: 'srv_mini',
+        workspaceId: 'ws-2',
+        status: 'idle',
+        backgroundWork: { count: 1, runningCount: 0 },
+      },
+    ],
+    schedules: [
+      { status: 'active', target: { type: 'agent', agentId: 'main-1' }, expiresAt: null },
+      { status: 'active', target: { type: 'agent', agentId: 'main-1' }, expiresAt: '2026-11-30T07:00:00Z' }, // 已过期
+      { status: 'paused', target: { type: 'agent', agentId: 'main-1' } },
+      { status: 'active', target: { type: 'new-agent' } },
+    ],
+  });
+
+  assert.deepEqual(result['ws-1'], {
+    workspaceId: 'ws-1',
+    heartbeats: 1,
+    backgroundRunning: 1,
+    backgroundTotal: 2,
+    runningChildren: 2,
+    totalChildren: 3,
+    selfRunning: true,
+  });
+  assert.deepEqual(result['ws-2'], {
+    workspaceId: 'ws-2',
+    heartbeats: 0,
+    backgroundRunning: 0,
+    backgroundTotal: 1,
+    runningChildren: 0,
+    totalChildren: 0,
+    selfRunning: false,
+  });
+});
+
+test('workspaceStatusService 缓存短周期快照并在停止后不再写入', async () => {
+  let calls = 0;
+  let now = Date.parse('2026-11-30T08:00:00Z');
+  const service = createWorkspaceStatusService(
+    async () => ({
+      async collect() {
+        calls += 1;
+        return {
+          selfHostId: 'srv_mini',
+          agents: [{ id: 'a1', hostId: 'srv_mini', workspaceId: 'ws-1', status: 'idle' }],
+          schedules: [{ status: 'active', target: { type: 'agent', agentId: 'a1' } }],
+          partialHosts: ['MacBook Pro'],
+        };
+      },
+    }),
+    { now: () => now, cacheTtlMs: 5_000 },
+  );
+
+  const first = await service.snapshot();
+  const second = await service.snapshot();
+  assert.equal(calls, 1);
+  assert.deepEqual(first, second);
+  assert.deepEqual(first.partialHosts, ['MacBook Pro']);
+  assert.equal(first.workspaces['ws-1']?.heartbeats, 1);
+
+  now += 6_000;
+  await service.snapshot();
+  assert.equal(calls, 2);
+
+  service.stop();
+  const afterStop = await service.snapshot();
+  assert.deepEqual(afterStop.workspaces, {});
+});
+
+test('registerWorkspaceRowBadges 注册三项侧栏「显示」徽标并按状态渲染或隐藏', async () => {
+  const snapshot: WorkspaceStatusSnapshot = {
+    updatedAt: '2026-11-30T08:00:00Z',
+    partialHosts: [],
+    workspaces: {
+      'ws-busy': {
+        workspaceId: 'ws-busy',
+        heartbeats: 2,
+        backgroundRunning: 1,
+        backgroundTotal: 3,
+        runningChildren: 2,
+        totalChildren: 4,
+        selfRunning: false,
+      },
+      'ws-bg-idle': {
+        workspaceId: 'ws-bg-idle',
+        heartbeats: 0,
+        backgroundRunning: 0,
+        backgroundTotal: 2,
+        runningChildren: 0,
+        totalChildren: 0,
+        selfRunning: false,
+      },
+      'ws-quiet': {
+        workspaceId: 'ws-quiet',
+        heartbeats: 0,
+        backgroundRunning: 0,
+        backgroundTotal: 0,
+        runningChildren: 0,
+        totalChildren: 0,
+        selfRunning: false,
+      },
+    },
+  };
+
+  const store = createWorkspaceStatusStore({ rpc: async () => snapshot } as never, { pollIntervalMs: 60_000 });
+  await store.refresh();
+
+  const registered: Array<{ id: string; title: string; icon: unknown; Component: React.ComponentType<any> }> = [];
+  const removed: string[] = [];
+  const fakeClient = {
+    addWorkspaceRowBadgeItem(entry: { id: string; title: string; icon: unknown; Component: React.ComponentType<any> }) {
+      registered.push(entry);
+      return () => { removed.push(entry.id); };
+    },
+  };
+
+  const disposeBadges = registerWorkspaceRowBadges(fakeClient as never, store);
+  assert.deepEqual(
+    registered.map(item => ({ id: item.id, title: item.title })),
+    [
+      { id: 'running-children', title: '运行中子会话' },
+      { id: 'heartbeats', title: '心跳' },
+      { id: 'background-work', title: '后台任务' },
+    ],
+  );
+
+  // 直接用简化 hook 调度器渲染 3 个徽标组件，核对文案、tone 和 0 计数隐藏
+  const internals = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: Record<string, unknown> } })
+    .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  const prevH = internals?.H;
+  const renderBadge = (Component: React.ComponentType<any>, workspaceId: string) => {
+    if (internals) {
+      internals.H = {
+        useSyncExternalStore: (_sub: unknown, get: () => unknown) => get(),
+      };
+    }
+    try {
+      return (Component as (props: { workspaceId: string }) => React.ReactElement<{ label?: string; tone?: string }> | null)({ workspaceId });
+    } finally {
+      if (internals && prevH) internals.H = prevH;
+    }
+  };
+
+  const [childrenItem, hbItem, bgItem] = registered as [
+    typeof registered[number],
+    typeof registered[number],
+    typeof registered[number],
+  ];
+
+  const busyChildren = renderBadge(childrenItem.Component, 'ws-busy');
+  assert.equal(busyChildren?.props.label, '2 子会话运行中');
+  assert.equal(busyChildren?.props.tone, 'info');
+
+  const busyHb = renderBadge(hbItem.Component, 'ws-busy');
+  assert.equal(busyHb?.props.label, '2 心跳');
+  assert.equal(busyHb?.props.tone, 'muted');
+
+  const busyBg = renderBadge(bgItem.Component, 'ws-busy');
+  assert.equal(busyBg?.props.label, '1 后台运行中');
+  assert.equal(busyBg?.props.tone, 'info');
+
+  const idleBg = renderBadge(bgItem.Component, 'ws-bg-idle');
+  assert.equal(idleBg?.props.label, '2 后台任务');
+  assert.equal(idleBg?.props.tone, 'muted');
+
+  assert.equal(renderBadge(childrenItem.Component, 'ws-quiet'), null);
+  assert.equal(renderBadge(hbItem.Component, 'ws-quiet'), null);
+  assert.equal(renderBadge(bgItem.Component, 'ws-quiet'), null);
+
+  // 确认 getRow 返回准确数据
+  const row: WorkspaceRowStatus | null = store.getRow('ws-busy');
+  assert.equal(row?.runningChildren, 2);
+
+  disposeBadges();
+  store.dispose();
+  assert.deepEqual(removed, ['running-children', 'heartbeats', 'background-work']);
+});
