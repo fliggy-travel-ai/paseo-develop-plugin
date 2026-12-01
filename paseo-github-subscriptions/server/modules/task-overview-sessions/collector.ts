@@ -12,7 +12,11 @@ import {
  * 任务概览的会话事实采集（模块 taskOverview.sessions）。
  *
  * 做法（细化文档第 1 节第 8 条）：
- * - 用会话列表订阅找被跟踪的会话：本机、未归档、未关闭、带 `need` 或 `issue` 标签的会话，加上最近被点名查询的会话。
+ * - 用会话列表订阅找被跟踪的会话：本机、未归档、未关闭、不是内部会话、Provider 可用，并满足任一条件：
+ *   最近被点名查询（已登记需求的工单关联的会话）；`need` 或 `issue` 标签对应最近被查询的需求（已登记的需求）；
+ *   带 `need` 或 `issue` 标签且最近活动在 `recentActivityMs`（默认 3 天）内。
+ * - Provider 已停用或不可用的会话不订阅、不补读，会话事实标 `providerUnavailable`。
+ * - 同一个会话的同一种失败，日志只记一次。
  * - 对每个被跟踪的会话订阅时间线：任何事件更新最后活动时间；`todo` 条目替换待办缓存；失败的工具调用按
  *   “工具名 + 错误哈希”累计连续次数（不保存原文）；完成的压缩记时间。
  * - 开始跟踪、订阅恢复（`subscription_restored`）和时间线替换（`replacement`）时，从尾部向前补读，最多 3 页，
@@ -71,6 +75,8 @@ export interface TimelineHandle {
 /** 采集器依赖的守护进程能力。模块用 Paseo 客户端实现，测试用假实现。 */
 export interface SessionsPort {
   hostId(): Promise<string>;
+  /** 本机已停用或不可用的 Provider 编号。读不到时抛错。 */
+  unavailableProviders(): Promise<ReadonlySet<string>>;
   /** 订阅本机会话列表：先给一次全量，之后给增删。返回取消函数。 */
   watchAgents(handlers: {
     snapshot(agents: TrackedAgent[]): void;
@@ -86,6 +92,8 @@ export interface SessionsPort {
 export interface CollectorOptions {
   /** 同时订阅时间线的会话数上限。 */
   maxSubscriptions: number;
+  /** 只按标签跟踪的会话，最近活动要在这个时间窗内。默认 3 天。 */
+  recentActivityMs?: number;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -93,8 +101,18 @@ export interface CollectorOptions {
 export const BACKFILL_PAGES = 3;
 export const BACKFILL_PAGE_SIZE = 100;
 export const LAST_REPLY_PAGE_SIZE = 20;
-/** 被点名查询的会话保持跟踪的时间。 */
+/** 被点名查询的会话、被查询的需求保持跟踪的时间。 */
 export const WANTED_TTL_MS = 15 * 60_000;
+/** 只按标签跟踪的会话默认的最近活动时间窗。 */
+export const DEFAULT_RECENT_ACTIVITY_MS = 3 * 24 * 60 * 60_000;
+/** 重读 Provider 可用状态的间隔。 */
+export const PROVIDER_REFRESH_MS = 60_000;
+/** 按报错判定 Provider 不可用的会话，过这么久再试。 */
+export const UNAVAILABLE_RETRY_MS = 30 * 60_000;
+/** 守护进程拒绝读写 Provider 已停用的会话时的报错。 */
+const UNAVAILABLE_PROVIDER_ERROR = /unavailable provider/i;
+/** “同一会话同一种失败只记一次”的记录上限。 */
+const MAX_LOGGED_FAILURES = 1_000;
 /** 没有被跟踪、也不在会话列表中的会话缓存上限。 */
 const MAX_CACHE = 300;
 /** `facts` 为没有缓存的会话补读时最多等待的时间。 */
@@ -149,9 +167,18 @@ export function normalizeTodo(item: TimelineItemLike, at: string): SessionTodo |
   return { items, at, hasProgressState };
 }
 
-/** 最后回复的第一段，最多 200 字。 */
+/** 没有实际文字的行：分隔线（`---`、`***`、`___`）、只有标题符号的行、代码围栏行。 */
+const NON_TEXT_LINE = /^\s*(?:(?:[-*_]\s*){3,}|#{1,6}|(?:`{3,}|~{3,}).*)\s*$/;
+
+/** 最后回复中第一段有实际文字的内容，最多 200 字。跳过空行、分隔线、只有标题符号的行和代码围栏行。 */
 export function firstParagraph(text: string): string {
-  const paragraph = text.trim().split(/\n\s*\n/)[0]!.replace(/\s+/g, ' ').trim();
+  const lines: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const blank = !line.trim() || NON_TEXT_LINE.test(line);
+    if (!blank) lines.push(line);
+    else if (lines.length) break;
+  }
+  const paragraph = lines.join(' ').replace(/\s+/g, ' ').trim();
   const chars = [...paragraph];
   return chars.length > TASK_OVERVIEW_LIMITS.lastReplyChars ? `${chars.slice(0, TASK_OVERVIEW_LIMITS.lastReplyChars - 1).join('')}…` : paragraph;
 }
@@ -182,7 +209,7 @@ export function isWorking(agent: Pick<TrackedAgent, 'status' | 'activeTurn'>): b
 }
 
 /** 由会话快照和时间线缓存组成会话事实。 */
-export function buildSessionFacts(agent: TrackedAgent, cache: TimelineCache | undefined, input: { hostId: string; nowIso: string; tracked: boolean }): TaskOverviewSessionFacts {
+export function buildSessionFacts(agent: TrackedAgent, cache: TimelineCache | undefined, input: { hostId: string; nowIso: string; tracked: boolean; providerUnavailable?: boolean }): TaskOverviewSessionFacts {
   const pending = agent.pendingPermissions ?? [];
   const toPending = (request: (typeof pending)[number]) => ({ id: request.id, title: [...(request.title || request.name || '待处理请求')].slice(0, 120).join('') });
   let lastActivityAt: string | null;
@@ -213,13 +240,18 @@ export function buildSessionFacts(agent: TrackedAgent, cache: TimelineCache | un
     compactions: [...(cache?.compactions ?? [])],
     context: contextOf(agent.lastUsage),
     collectedAt: input.nowIso,
+    ...(input.providerUnavailable ? { providerUnavailable: true } : {}),
   };
 }
 
-/** 是否是需要跟踪的会话：未归档、未关闭、不是隐藏的内部会话，带 need 或 issue 标签。 */
+/** 会话是否还在用：未归档、未关闭、不是隐藏的内部会话。 */
+export function isLive(agent: TrackedAgent): boolean {
+  return !agent.archivedAt && agent.status !== 'closed' && !agent.internal;
+}
+
+/** 是否带需求标签：还在用，带 need 或 issue 标签。是否跟踪还要看登记和最近活动，见 `SessionFactsCollector`。 */
 export function isCandidate(agent: TrackedAgent): boolean {
-  if (agent.archivedAt || agent.status === 'closed' || agent.internal) return false;
-  return Boolean(agent.labels?.need?.trim() || agent.labels?.issue?.trim());
+  return isLive(agent) && Boolean(agent.labels?.need?.trim() || agent.labels?.issue?.trim());
 }
 
 export class SessionFactsCollector {
@@ -227,6 +259,17 @@ export class SessionFactsCollector {
   private readonly cache = new Map<string, TimelineCache>();
   private readonly tracked = new Map<string, Tracked>();
   private readonly wanted = new Map<string, number>();
+  /** 最近被查询的需求（已登记的需求）：需求键 → 到期时间。 */
+  private readonly registeredNeeds = new Map<string, number>();
+  /** Provider 快照中已停用或不可用的 Provider；没读到时为空。 */
+  private unavailableProviderIds: ReadonlySet<string> = new Set();
+  private providersReadAt: number | null = null;
+  private providersReading: Promise<void> | null = null;
+  /** 按报错判定 Provider 不可用的会话：编号 → 重试时间。 */
+  private readonly unavailableAgents = new Map<string, number>();
+  /** 已记过日志的“失败种类:会话编号”。 */
+  private readonly loggedFailures = new Set<string>();
+  private lastOverflowLogged: number | null = null;
   private readonly backfills = new Map<string, Promise<void>>();
   /** 不在会话列表中的已归档会话：编号 → 快照和读取时间。 */
   private readonly archived = new Map<string, { agent: TrackedAgent; at: number }>();
@@ -252,6 +295,8 @@ export class SessionFactsCollector {
   start(): Promise<void> {
     this.started ??= (async () => {
       this.hostIdValue = await this.port.hostId();
+      if (this.stopped) return;
+      await this.refreshProviders();
       if (this.stopped) return;
       const stop = await this.port.watchAgents({
         snapshot: agents => {
@@ -285,6 +330,50 @@ export class SessionFactsCollector {
     while (this.archived.size > MAX_CACHE) this.archived.delete(this.archived.keys().next().value!);
   }
 
+  /** 读 Provider 快照。读不到时记一次日志，按全部可用处理，靠报错判定兜底。 */
+  private refreshProviders(): Promise<void> {
+    this.providersReading ??= (async () => {
+      try {
+        this.unavailableProviderIds = new Set(await this.port.unavailableProviders());
+      } catch (error) {
+        this.logOnce('providers', 'local', `读取 Provider 状态失败：${errorText(error)}`);
+      } finally {
+        this.providersReadAt = this.now();
+        this.providersReading = null;
+      }
+    })();
+    return this.providersReading;
+  }
+
+  /** 会话的 Provider 是否已停用或不可用。 */
+  private providerUnavailable(agent: TrackedAgent, nowMs: number): boolean {
+    if (this.unavailableProviderIds.has(agent.provider)) return true;
+    const until = this.unavailableAgents.get(agent.id);
+    if (until === undefined) return false;
+    if (until > nowMs) return true;
+    this.unavailableAgents.delete(agent.id);
+    return false;
+  }
+
+  /** 读写时间线失败：报错是 Provider 不可用时标记会话，不记日志；其他失败同一会话同一种只记一次。 */
+  private onFailure(agentId: string, kind: string, label: string, error: unknown): void {
+    const text = errorText(error);
+    if (UNAVAILABLE_PROVIDER_ERROR.test(text)) {
+      this.unavailableAgents.set(agentId, this.now() + UNAVAILABLE_RETRY_MS);
+      return;
+    }
+    this.logOnce(kind, agentId, `${label}（会话 ${agentId}）：${text}`);
+  }
+
+  private logOnce(kind: string, id: string, line: string): void {
+    const key = `${kind}:${id}`;
+    if (this.loggedFailures.has(key)) return;
+    this.loggedFailures.add(key);
+    // 按写入顺序删掉最旧的。
+    while (this.loggedFailures.size > MAX_LOGGED_FAILURES) this.loggedFailures.delete(this.loggedFailures.values().next().value!);
+    this.log(line);
+  }
+
   /** 被跟踪的会话编号（测试和状态显示用）。 */
   trackedIds(): string[] {
     return [...this.tracked.keys()];
@@ -299,6 +388,7 @@ export class SessionFactsCollector {
     const nowMs = this.now();
     const ids = new Set(query.agentIds ?? []);
     if (query.need) {
+      this.registeredNeeds.set(query.need, nowMs + WANTED_TTL_MS);
       for (const agent of this.agents.values()) {
         if (!agent.archivedAt && (agent.labels?.need === query.need || agent.labels?.issue === query.need)) ids.add(agent.id);
       }
@@ -322,7 +412,8 @@ export class SessionFactsCollector {
     for (const id of query.agentIds ?? []) if (this.agents.has(id)) this.wanted.set(id, nowMs + WANTED_TTL_MS);
     this.reconcile();
     // 没有缓存的会话（关闭、归档或超出订阅上限）补读一次待办，最多等 3 秒。
-    const backfills = found.filter(agent => !this.cache.get(agent.id)?.backfilled && agent.provider !== CLOUD_SESSION_PROVIDER).map(agent => this.backfill(agent.id));
+    const backfills = found.filter(agent => !this.cache.get(agent.id)?.backfilled && agent.provider !== CLOUD_SESSION_PROVIDER
+      && !this.providerUnavailable(agent, nowMs)).map(agent => this.backfill(agent.id));
     if (backfills.length) await Promise.race([Promise.allSettled(backfills), new Promise(resolve => { const timer = setTimeout(resolve, FACTS_BACKFILL_WAIT_MS); timer.unref?.(); })]);
     const nowIso = new Date(this.now()).toISOString();
     const hostId = this.hostIdValue ?? 'local';
@@ -331,7 +422,9 @@ export class SessionFactsCollector {
     return {
       hostId,
       collectedAt: nowIso,
-      sessions: found.map(agent => buildSessionFacts(agent, this.cache.get(agent.id), { hostId, nowIso, tracked: this.tracked.has(agent.id) && !this.tracked.get(agent.id)!.dead })),
+      sessions: found.map(agent => buildSessionFacts(agent, this.cache.get(agent.id), {
+        hostId, nowIso, tracked: this.tracked.has(agent.id) && !this.tracked.get(agent.id)!.dead, providerUnavailable: this.providerUnavailable(agent, nowMs),
+      })),
       missing,
     };
   }
@@ -353,7 +446,7 @@ export class SessionFactsCollector {
       }
       const newest = page.entries.at(-1)?.timestamp ?? null;
       cache.lastEventAt = later(cache.lastEventAt, newest);
-    })().catch(error => this.log(`读取最后回复失败：${error instanceof Error ? error.message : String(error)}`));
+    })().catch(error => this.onFailure(agentId, 'last-reply', '读取最后回复失败', error));
     await this.track(task);
   }
 
@@ -370,19 +463,45 @@ export class SessionFactsCollector {
     this.agents.clear();
     this.cache.clear();
     this.wanted.clear();
+    this.registeredNeeds.clear();
+    this.unavailableAgents.clear();
   }
 
-  /** 按候选条件和上限整理订阅：新增的开始订阅并补读，移出的释放订阅。 */
+  /**
+   * 是否跟踪：还在用、Provider 可用，并满足任一条件：被点名查询；标签对应已登记的需求；带标签且最近活动在时间窗内。
+   */
+  private shouldTrack(agent: TrackedAgent, nowMs: number, recency: (agent: TrackedAgent) => string): boolean {
+    if (!isLive(agent) || this.providerUnavailable(agent, nowMs)) return false;
+    if (this.wanted.has(agent.id)) return true;
+    if (!isCandidate(agent)) return false;
+    const need = agent.labels?.need?.trim();
+    const issue = agent.labels?.issue?.trim();
+    if ((need && this.registeredNeeds.has(need)) || (issue && this.registeredNeeds.has(issue))) return true;
+    if (isWorking(agent)) return true;
+    const last = Date.parse(recency(agent));
+    return Number.isFinite(last) && nowMs - last <= (this.options.recentActivityMs ?? DEFAULT_RECENT_ACTIVITY_MS);
+  }
+
+  /** 按跟踪条件和上限整理订阅：新增的开始订阅并补读，移出的释放订阅。 */
   private reconcile(): void {
     if (this.stopped) return;
     const nowMs = this.now();
     for (const [id, until] of this.wanted) if (until <= nowMs) this.wanted.delete(id);
-    const candidates = [...this.agents.values()].filter(agent => isCandidate(agent)
-      || (this.wanted.has(agent.id) && !agent.archivedAt && agent.status !== 'closed' && !agent.internal));
+    for (const [need, until] of this.registeredNeeds) if (until <= nowMs) this.registeredNeeds.delete(need);
+    if (this.providersReadAt !== null && nowMs - this.providersReadAt >= PROVIDER_REFRESH_MS && !this.providersReading) {
+      const before = [...this.unavailableProviderIds].sort().join(',');
+      void this.track(this.refreshProviders().then(() => {
+        if ([...this.unavailableProviderIds].sort().join(',') !== before) this.reconcile();
+      }));
+    }
     const recency = (agent: TrackedAgent) => later(this.cache.get(agent.id)?.lastEventAt ?? null, agent.activeTurn?.startedAt ?? agent.updatedAt) ?? '';
+    const candidates = [...this.agents.values()].filter(agent => this.shouldTrack(agent, nowMs, recency));
     candidates.sort((a, b) => Number(isWorking(b)) - Number(isWorking(a)) || recency(b).localeCompare(recency(a)) || a.id.localeCompare(b.id));
     const desired = new Set(candidates.slice(0, Math.max(0, this.options.maxSubscriptions)).map(agent => agent.id));
-    if (candidates.length > desired.size) this.log(`任务概览：${candidates.length} 个候选会话超过订阅上限 ${this.options.maxSubscriptions}，只跟踪最近活动的会话`);
+    // 超出上限的提示只在候选数变化时记一次，避免每次会话更新都刷日志。
+    const overflow = candidates.length > desired.size ? candidates.length : null;
+    if (overflow !== null && overflow !== this.lastOverflowLogged) this.log(`任务概览：${overflow} 个候选会话超过订阅上限 ${this.options.maxSubscriptions}，只跟踪最近活动的会话`);
+    this.lastOverflowLogged = overflow;
 
     for (const [id, entry] of [...this.tracked]) {
       if (desired.has(id) && !entry.dead) continue;
@@ -401,12 +520,12 @@ export class SessionFactsCollector {
     this.tracked.set(agentId, entry);
     const handle = this.port.subscribeTimeline(agentId, event => this.onTimelineEvent(agentId, event, entry));
     entry.handle = handle;
-    handle.ready.then(() => this.backfill(agentId, true), () => { entry.dead = true; }).catch(() => {});
+    handle.ready.then(() => this.backfill(agentId, true), error => { entry.dead = true; this.onFailure(agentId, 'subscribe', '订阅时间线失败', error); }).catch(() => {});
   }
 
   private onTimelineEvent(agentId: string, event: TimelineEvent, entry: Tracked): void {
     if (this.stopped || this.tracked.get(agentId) !== entry) return;
-    if (event.kind === 'error') { entry.dead = true; return; }
+    if (event.kind === 'error') { entry.dead = true; this.onFailure(agentId, 'subscribe', '时间线订阅出错', event.error); return; }
     if (event.kind === 'restored' || event.kind === 'replacement') { void this.backfill(agentId, true); return; }
     const cache = this.cacheOf(agentId);
     cache.lastEventAt = later(cache.lastEventAt, event.timestamp);
@@ -446,7 +565,7 @@ export class SessionFactsCollector {
       const cache = this.cacheOf(agentId);
       cache.lastEventAt = later(cache.lastEventAt, newest);
       cache.compactions = mergeTimes(cache.compactions, compactions);
-    })().catch(error => this.log(`补读时间线失败：${error instanceof Error ? error.message : String(error)}`)).finally(() => {
+    })().catch(error => this.onFailure(agentId, 'backfill', '补读时间线失败', error)).finally(() => {
       this.backfills.delete(agentId);
       if (!this.stopped) this.cacheOf(agentId).backfilled = true;
     });
@@ -473,6 +592,10 @@ export class SessionFactsCollector {
     this.pending.add(promise);
     try { return await promise; } finally { this.pending.delete(promise); }
   }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** 把一条时间线条目应用到缓存。 */

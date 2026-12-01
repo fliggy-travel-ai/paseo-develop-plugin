@@ -4,6 +4,7 @@ import {
   SessionFactsCollector,
   buildSessionFacts,
   ARCHIVED_CACHE_MS,
+  WANTED_TTL_MS,
   contextOf,
   isWorking,
   firstParagraph,
@@ -14,7 +15,7 @@ import {
   type TimelinePage,
   type TrackedAgent,
 } from '../server/modules/task-overview-sessions/collector.ts';
-import { toTimelineEvent, toTrackedAgent } from '../server/modules/task-overview-sessions/index.ts';
+import { toTimelineEvent, toTrackedAgent, unavailableProviderIds } from '../server/modules/task-overview-sessions/index.ts';
 import { TaskOverviewSessionFactsSchema } from '../shared/task-overview.ts';
 import { nowDoing } from '../shared/task-overview-derive.ts';
 
@@ -40,7 +41,13 @@ class FakePort implements SessionsPort {
   stored = new Map<string, TrackedAgent>();
   watchStopped = false;
   hangRelease = false;
+  /** Provider 快照中已停用或不可用的 Provider。 */
+  unavailable = new Set<string>();
+  providersError: Error | null = null;
+  /** 会话编号 → 读时间线时抛出的报错。 */
+  failing = new Map<string, string>();
   async hostId() { return 'srv_test'; }
+  async unavailableProviders() { if (this.providersError) throw this.providersError; return this.unavailable; }
   async watchAgents(handlers: Parameters<SessionsPort['watchAgents']>[0]) { this.handlers = handlers; return () => { this.watchStopped = true; }; }
   async fetchAgent(id: string) { return this.stored.get(id) ?? null; }
   subscribeTimeline(id: string, handler: (event: TimelineEvent) => void) {
@@ -49,6 +56,8 @@ class FakePort implements SessionsPort {
   }
   async fetchTimeline(id: string, options: { direction: 'tail' | 'before'; cursor?: unknown; limit: number }) {
     this.fetches.push({ id, direction: options.direction, cursor: options.cursor });
+    const failure = this.failing.get(id);
+    if (failure) throw new Error(failure);
     const pages = this.pages.get(id) ?? [];
     const index = options.direction === 'tail' ? 0 : Number(options.cursor);
     const page = pages[index] ?? { entries: [], startCursor: null, hasOlder: false };
@@ -63,11 +72,12 @@ class FakePort implements SessionsPort {
 async function started(agents: TrackedAgent[], maxSubscriptions = 60, setup?: (port: FakePort) => void) {
   const port = new FakePort();
   setup?.(port);
-  const collector = new SessionFactsCollector(port, { maxSubscriptions, now: () => T0 });
+  const logs: string[] = [];
+  const collector = new SessionFactsCollector(port, { maxSubscriptions, now: () => T0, log: line => logs.push(line) });
   await collector.start();
   port.handlers!.snapshot(agents);
   await flush();
-  return { port, collector };
+  return { port, collector, logs };
 }
 const one = async (collector: SessionFactsCollector, id: string) => (await collector.facts({ agentIds: [id] })).sessions[0]!;
 
@@ -303,4 +313,133 @@ test('Paseo 事件与快照转换', () => {
   assert.equal(tracked.workspaceId, null);
   assert.deepEqual(tracked.labels, {});
   assert.deepEqual(tracked.pendingPermissions, [{ id: 'p', kind: 'question', name: 'ask', title: null }]);
+});
+
+test('最后回复摘要：跳过空行、分隔线、只有标题符号的行和代码围栏行，取第一段有实际文字的内容', () => {
+  assert.equal(firstParagraph('---\n\n已完成登记模块的修复。\n下一步跑测试。\n\n第二段'), '已完成登记模块的修复。 下一步跑测试。');
+  assert.equal(firstParagraph('\n\n***\n___\n- - -\n#\n##\n正文'), '正文');
+  assert.equal(firstParagraph('```ts\nconst a = 1;\n```\n说明'), 'const a = 1;');
+  assert.equal(firstParagraph('~~~\n\n结论'), '结论');
+  assert.equal(firstParagraph('第一行\n---\n第二行'), '第一行', '分隔线结束一段');
+  assert.equal(firstParagraph('## 进展\n\n正文'), '## 进展', '有文字的标题算实际内容');
+  assert.equal(firstParagraph('- 列表项\n- 第二项'), '- 列表项 - 第二项', '列表项不是分隔线');
+  assert.equal(firstParagraph('***重点***'), '***重点***');
+  assert.equal(firstParagraph('---\n\n```\n'), '');
+  const long = firstParagraph(`---\n${'字'.repeat(300)}`);
+  assert.equal([...long].length, 200);
+  assert.ok(long.endsWith('…'));
+});
+
+test('一轮结束：回复以分隔线开头时，最后回复取分隔线后的正文', async () => {
+  const { collector } = await started([agent('a', { provider: 'codex' })], 60, p => p.pages.set('a', [{ entries: [
+    { item: { type: 'assistant_message', text: '---\n\n**进展**：测试已通过。\n\n---\n细节' }, timestamp: at(2), turnId: 't1' },
+  ], startCursor: null, hasOlder: false }]));
+  await collector.onTurnEnded('a', 't1');
+  const facts = await one(collector, 'a');
+  assert.equal(facts.lastReply?.text, '**进展**：测试已通过。');
+  assert.deepEqual(nowDoing(facts), { text: '**进展**：测试已通过。', guessed: true });
+  await collector.stop();
+});
+
+const DAY = 24 * 60 * 60_000;
+test('跟踪范围：带标签的会话只在最近 3 天有活动或在运行时跟踪；已登记需求的会话和工单关联的会话不受时间窗限制', async () => {
+  const { port, collector } = await started([
+    agent('recent', { updatedAt: at(-2 * DAY / 1000) }),
+    agent('stale', { labels: { need: '2643' }, updatedAt: at(-60 * DAY / 1000) }),
+    agent('stale-issue', { labels: { issue: '2643' }, updatedAt: at(-60 * DAY / 1000) }),
+    agent('old', { labels: { need: '1000' }, updatedAt: at(-60 * DAY / 1000) }),
+    agent('old-running', { labels: { need: '1001' }, status: 'running', updatedAt: at(-60 * DAY / 1000) }),
+    agent('linked', { labels: {}, updatedAt: at(-60 * DAY / 1000) }),
+    agent('unlabeled', { labels: {}, updatedAt: at(-10) }),
+  ]);
+  assert.deepEqual(collector.trackedIds().sort(), ['old-running', 'recent'], '启动时只跟踪最近活动或在运行的带标签会话');
+  assert.equal(port.fetches.some(fetch => fetch.id === 'old'), false, '不跟踪的旧会话不补读');
+
+  // 登记模块查询需求 2643 和工单关联的会话后，这些会话开始跟踪。
+  await collector.facts({ agentIds: ['linked'], need: '2643' });
+  await flush();
+  assert.deepEqual(collector.trackedIds().sort(), ['linked', 'old-running', 'recent', 'stale', 'stale-issue']);
+  assert.equal(collector.trackedIds().includes('old'), false, '没有登记的需求的旧会话仍不跟踪');
+  await collector.stop();
+});
+
+test('跟踪范围：时间窗可配置；已登记需求的记录 15 分钟没被查询就过期', async () => {
+  const port = new FakePort();
+  let now = T0;
+  const collector = new SessionFactsCollector(port, { maxSubscriptions: 60, recentActivityMs: 1 * DAY, now: () => now });
+  await collector.start();
+  port.handlers!.snapshot([agent('two-days', { updatedAt: at(-2 * DAY / 1000) }), agent('hour', { labels: { need: '7' }, updatedAt: at(-3600) })]);
+  await flush();
+  assert.deepEqual(collector.trackedIds(), ['hour']);
+  await collector.facts({ need: '2643' });
+  await flush();
+  assert.deepEqual(collector.trackedIds().sort(), ['hour', 'two-days']);
+  now += WANTED_TTL_MS + 1;
+  port.handlers!.upsert(agent('hour', { labels: { need: '7' }, updatedAt: at(-3600) }));
+  await flush();
+  assert.deepEqual(collector.trackedIds(), ['hour']);
+  await collector.stop();
+});
+
+test('Provider 不可用：快照中停用的 Provider 不订阅、不补读、不报错，会话事实标来源不可用', async () => {
+  const { port, collector, logs } = await started([
+    agent('ok', { provider: 'codex-4' }),
+    agent('off', { provider: 'codex-2' }),
+    agent('off-linked', { provider: 'codex-3', labels: {} }),
+  ], 60, p => { p.unavailable = new Set(['codex-2', 'codex-3']); });
+  assert.deepEqual(collector.trackedIds(), ['ok']);
+  const result = await collector.facts({ agentIds: ['off-linked'], need: '2643' });
+  await flush();
+  assert.deepEqual(collector.trackedIds(), ['ok'], '被查询也不订阅');
+  assert.equal(port.timelines.has('off') || port.timelines.has('off-linked'), false);
+  assert.equal(port.fetches.some(fetch => fetch.id === 'off' || fetch.id === 'off-linked'), false, '不补读');
+  const byId = new Map(result.sessions.map(item => [item.agentId, item]));
+  assert.equal(byId.get('off')?.providerUnavailable, true);
+  assert.equal(byId.get('off-linked')?.providerUnavailable, true);
+  assert.equal(byId.get('ok')?.providerUnavailable, undefined);
+  TaskOverviewSessionFactsSchema.parse(byId.get('off'));
+  assert.deepEqual(logs, []);
+  await collector.stop();
+});
+
+test('Provider 不可用：快照没标出时按守护进程报错判定，停止跟踪且不记日志', async () => {
+  const { collector, logs } = await started([agent('legacy', { provider: 'codex-9' })], 60, p => {
+    p.failing.set('legacy', "Agent legacy references unavailable provider 'codex-9'");
+  });
+  const facts = await one(collector, 'legacy');
+  assert.equal(facts.providerUnavailable, true);
+  assert.deepEqual(collector.trackedIds(), [], '判定后不再跟踪');
+  assert.deepEqual(logs, []);
+  await collector.stop();
+});
+
+test('日志：同一个会话的同一种失败只记一次；读不到 Provider 状态时记一次并照常跟踪', async () => {
+  const { port, collector, logs } = await started([agent('a'), agent('b')], 60, p => {
+    p.failing.set('a', '网络断开');
+    p.failing.set('b', '网络断开');
+    p.providersError = new Error('守护进程忙');
+  });
+  assert.deepEqual(collector.trackedIds().sort(), ['a', 'b']);
+  port.emit('a', { kind: 'restored' });
+  port.emit('a', { kind: 'replacement' });
+  await flush();
+  await collector.onTurnEnded('a', 't1');
+  await collector.onTurnEnded('a', 't2');
+  const backfillLogs = logs.filter(line => line.startsWith('补读时间线失败'));
+  assert.equal(backfillLogs.length, 2, '两个会话各一次');
+  assert.ok(backfillLogs.some(line => line.includes('会话 a')) && backfillLogs.some(line => line.includes('会话 b')));
+  assert.equal(logs.filter(line => line.startsWith('读取最后回复失败')).length, 1);
+  assert.equal(logs.filter(line => line.startsWith('读取 Provider 状态失败')).length, 1);
+  await collector.stop();
+});
+
+test('Provider 快照转不可用集合：停用或 unavailable 才算', () => {
+  assert.deepEqual([...unavailableProviderIds([
+    { provider: 'codex', enabled: true, status: 'ready' },
+    { provider: 'codex-2', enabled: false, status: 'unavailable' },
+    { provider: 'codex-3', enabled: false, status: 'ready' },
+    { provider: 'x', enabled: true, status: 'unavailable' },
+    { provider: 'loading', enabled: true, status: 'loading' },
+    { provider: 'err', enabled: true, status: 'error' },
+  ])].sort(), ['codex-2', 'codex-3', 'x']);
 });
