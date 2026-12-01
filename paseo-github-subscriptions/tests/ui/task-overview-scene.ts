@@ -143,6 +143,7 @@ const FACTS: TaskOverviewSessionFacts[] = [
   }),
   fact('env', '预发验收环境搭建', {
     ...run, labels: { need: '2643', role: 'quality' }, provider: 'acp', model: 'Kimi K3.1 Pro',
+    context: { source: 'unknown', unknownReason: 'not-reported' },
     todo: todo([['申请预发实例', 'd'], ['导入演示数据', 'd'], ['配置域名', 'd'], ['冒烟检查', 'o'], ['交付验收账号', 'o']], false),
   }),
   fact('acc_mini', '真机验收（Mac mini）', { labels: { need: '2643', role: 'quality' }, todo: todo([['准备录屏脚本', 'd'], ['等验收环境', 'o'], ['录屏', 'o']]) }),
@@ -154,6 +155,7 @@ const FACTS: TaskOverviewSessionFacts[] = [
   }),
   fact('copy', '商家后台文案校对', {
     pendingQuestions: [{ id: 'q-1', title: '差价提示用哪个说法' }],
+    failureStreak: { toolName: 'Read', errorHash: 'h2', count: 3, lastAt: iso(5) },
     todo: todo([['收集文案', 'd'], ['对齐术语', 'd'], ['差价提示', 'p'], ['定稿', 'o']]),
   }),
   fact('mon', '监控告警配置', {
@@ -161,7 +163,8 @@ const FACTS: TaskOverviewSessionFacts[] = [
     todo: todo([['指标清单', 'd'], ['告警规则', 'd'], ['值班路由', 'd'], ['演练', 'd'], ['文档', 'd']]),
   }),
   fact('stray', '价格缓存预热脚本', {
-    ...run, provider: 'codex', model: 'gpt-6.2-sol', lastActivityAt: iso(1),
+    ...run, provider: 'codex', model: 'gpt-6.2-sol', lastActivityAt: iso(1), activeTurnStartedAt: iso(50),
+    context: { source: 'unknown', unknownReason: 'no-data' },
     lastReply: { text: '在写缓存预热脚本，还没有对应任务。', at: iso(1) },
   }),
 ];

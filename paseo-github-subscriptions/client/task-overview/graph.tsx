@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import type { TicketNode } from '../../shared/task-overview.ts';
 import { usePanel } from './context.ts';
-import { sessionStateColor, tint, toneColor, type Colors } from './format.ts';
+import { secondaryLoopLabel, sessionStateColor, tint, toneColor, type Colors } from './format.ts';
 import { layoutGraph, NODE_H, NODE_W, type EdgePath } from './layout.ts';
 import { Bar, FONT, muted, StatusChip } from './parts.tsx';
 
@@ -229,6 +229,12 @@ export function FreeGrid({ columns }: { columns: 1 | 2 }) {
                 <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 12, fontWeight: '600' }}>{node.title}</Text>
                 <StatusChip label={node.label} tone={node.tone} />
               </View>
+              {/* 次要标记单独一行，不挤掉任务名。 */}
+              {secondaryLoopLabel(node) ? (
+                <View style={{ flexDirection: 'row' }}>
+                  <StatusChip label={secondaryLoopLabel(node)!} tone={node.loop?.level === 'looping' ? 'danger' : 'warn'} />
+                </View>
+              ) : null}
               {node.line ? <Text numberOfLines={3} style={{ color: toneColor(c, lineTone), fontSize: FONT.small }}>{node.line}</Text> : null}
               {node.progress && node.progress.total > 0 ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -278,6 +284,7 @@ function ListRow({ node }: { node: TicketNode }) {
         <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: FONT.body, fontWeight: '600' }}>{node.title}</Text>
         {node.waitedBy.length ? <Text style={{ color: c.statusWarning, fontSize: FONT.tiny, fontWeight: '700' }}>{node.waitedBy.length} 个任务在等它</Text> : null}
         <StatusChip label={node.label} tone={node.tone} />
+        {secondaryLoopLabel(node) ? <StatusChip label={secondaryLoopLabel(node)!} tone={node.loop?.level === 'looping' ? 'danger' : 'warn'} /> : null}
       </View>
       {node.line ? <Text numberOfLines={2} style={{ color: toneColor(c, node.lineTone ?? 'run'), fontSize: FONT.small }}>{node.line}</Text> : null}
       <Text numberOfLines={2} style={muted(c, FONT.tiny)}>{meta}</Text>
