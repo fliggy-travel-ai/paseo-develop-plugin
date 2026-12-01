@@ -22,9 +22,15 @@ const swapPlugin = {
 };
 
 await mkdir(path.join(here, 'dist'), { recursive: true });
+const builds = [
+  ['entry.jsx', 'preview.js', 'index.html'],
+  // 任务概览面板的独立预览，截图见 README「任务概览面板」。
+  ['task-overview.jsx', 'task-overview.js', 'task-overview.html'],
+];
+for (const [entry, out, html] of builds) {
 await build({
-  entryPoints: [path.join(here, 'entry.jsx')],
-  outfile: path.join(here, 'dist/preview.js'),
+  entryPoints: [path.join(here, entry)],
+  outfile: path.join(here, 'dist', out),
   bundle: true,
   format: 'iife',
   platform: 'browser',
@@ -42,4 +48,5 @@ await build({
   plugins: [swapPlugin],
   logLevel: 'info',
 });
-await copyFile(path.join(here, 'index.html'), path.join(here, 'dist/index.html'));
+await copyFile(path.join(here, html), path.join(here, 'dist', html));
+}

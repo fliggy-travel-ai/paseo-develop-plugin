@@ -12,6 +12,7 @@ import {
   Harness, PLUGIN_ID, TEST_TOKEN, mcpSession, pluginRoot, sleep, startGithubFixture, waitFor, type McpSession,
 } from './daemon-lib.ts';
 import { commentItem, issueItem } from './github-fixture.ts';
+import { createTaskOverviewStore } from '../client/task-overview/store.ts';
 
 const evidenceDirectory = join(pluginRoot, 'validation/daemon');
 const checks: Array<{ name: string; detail?: unknown }> = [];
@@ -172,6 +173,39 @@ try {
   assert.deepEqual(byNeed.sessions.map(item => item.agentId), [tracked.id]);
   record('任务概览：带 need 标签的会话被跟踪，待办、上下文、活动时间和最后回复可经主机间 RPC 读取', {
     todo: facts.item.todo!.items.length, context: facts.item.context.source, activitySource: facts.item.activitySource,
+  });
+
+  // 任务概览右侧栏：界面的 store 用真实守护进程找主会话工作区、读视图；没有登记需求时不自动打开右侧栏。
+  await mkdir(join(harness.base, 'work-main'), { recursive: true });
+  const mainWorkspace = await connection.paseo.workspaces.create({ source: { kind: 'directory', path: join(harness.base, 'work-main') }, title: '2643【开发中】任务概览联调' });
+  const mainAgent = await mainWorkspace.agents.create({ config: { provider: 'notification-fixture/deterministic' }, title: '任务概览主会话', labels: { role: 'main', need: '2643' } });
+  // 主会话独占置顶工作区；服务端只把置顶工作区当作主会话工作区。
+  await mainWorkspace.setPinned(true);
+  const overviewStore = createTaskOverviewStore({
+    paseo: connection.paseo as never,
+    rpc: ((contract: { name: string }, input: unknown) => rpc(contract.name, input)) as never,
+  });
+  await overviewStore.refreshMains();
+  const mains = overviewStore.getState().mains!;
+  assert.equal(mains.get(mainWorkspace.id)?.agentId, mainAgent.id);
+  assert.equal(mains.has(workspace.id), false);
+  const releaseMain = overviewStore.retain(mainWorkspace.id);
+  const releaseOther = overviewStore.retain(workspace.id);
+  const views = await waitFor(async () => {
+    const current = overviewStore.getState().views;
+    const main = current.get(mainWorkspace.id)?.view;
+    const other = current.get(workspace.id)?.view;
+    return main && other ? { main, other } : false;
+  }, '任务概览界面读到两个工作区的视图');
+  assert.equal(views.main.status, 'not-registered');
+  assert.equal(views.other.status, 'no-main');
+  assert.equal(views.main.attention.badge, 0);
+  assert.equal(await overviewStore.markExplorerDefault(mainWorkspace.id, 'dev-integration-check'), true, '没有登记需求时服务端返回 already');
+  releaseMain();
+  releaseOther();
+  overviewStore.dispose();
+  record('任务概览界面：主会话工作区来自真实会话标签，未登记显示 not-registered，非主会话工作区显示 no-main，未登记时不自动打开右侧栏', {
+    mains: mains.size, main: views.main.status, other: views.other.status,
   });
 
   const pollAfterSubscribe = await pollNow();

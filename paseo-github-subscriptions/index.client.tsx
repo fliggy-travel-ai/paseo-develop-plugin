@@ -14,6 +14,10 @@ import { createHeartbeatPills, HEARTBEATS_PANEL_ID } from './client/heartbeats/p
 import { createHeartbeatStore } from './client/heartbeats/store.ts';
 import { registerWorkspaceRowBadges } from './client/workspace-status/badges.tsx';
 import { createWorkspaceStatusStore } from './client/workspace-status/store.ts';
+import { registerTaskOverviewHeader, TASK_OVERVIEW_ICON } from './client/task-overview/header.tsx';
+import { createTaskOverviewPanel } from './client/task-overview/panel.tsx';
+import { createTaskOverviewStore } from './client/task-overview/store.ts';
+import { TASK_OVERVIEW_PANEL_ID } from './shared/task-overview.ts';
 import { INSTANCE_ROLE } from './shared/instance.ts';
 import { resolveInstance } from './shared/instances.ts';
 
@@ -23,6 +27,7 @@ export default function contribute(client: PluginClientContext) {
   const store = createSnapshotStore(client);
   const control = createControlStore(client, client.paseo.agents.list);
   const heartbeatStore = createHeartbeatStore(client);
+  const taskOverviewStore = createTaskOverviewStore(client);
   const env: Env = {
     store,
     control,
@@ -61,6 +66,21 @@ export default function contribute(client: PluginClientContext) {
       keywords: ['heartbeat', 'heartbeats', '心跳', '定时'],
       context: 'agent',
       onSelect: ctx => ctx.openPanel(HEARTBEATS_PANEL_ID),
+    }),
+    client.addWorkspacePanel?.({
+      id: TASK_OVERVIEW_PANEL_ID,
+      title: '任务概览',
+      icon: TASK_OVERVIEW_ICON,
+      locations: ['explorer'],
+      Component: createTaskOverviewPanel(taskOverviewStore),
+    }),
+    client.addCommandCenterItem?.({
+      id: 'open-task-overview',
+      title: '打开任务概览',
+      icon: TASK_OVERVIEW_ICON,
+      keywords: ['task', 'overview', '任务', '概览', '拓扑', '进度'],
+      context: 'workspace',
+      onSelect: ctx => ctx.openPanel(TASK_OVERVIEW_PANEL_ID, { location: 'explorer' }),
     }),
     client.addCommandCenterItem?.({
       id: 'open-todo',
@@ -111,6 +131,8 @@ export default function contribute(client: PluginClientContext) {
   const workspaceStatusStore = createWorkspaceStatusStore(client);
   const workspaceRowBadges = registerWorkspaceRowBadges(client, workspaceStatusStore);
   const quotaResume = registerQuotaResume(client);
+  const taskOverviewHeader = registerTaskOverviewHeader(client, taskOverviewStore);
+  taskOverviewStore.start();
   store.start();
   control.start();
   heartbeatStore.start();
@@ -121,6 +143,8 @@ export default function contribute(client: PluginClientContext) {
     workspaceRowBadges();
     workspaceStatusStore.dispose();
     quotaResume();
+    taskOverviewHeader();
+    taskOverviewStore.dispose();
     store.dispose();
     control.dispose();
     heartbeatStore.dispose();
