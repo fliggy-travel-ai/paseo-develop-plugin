@@ -25,6 +25,20 @@ test('标签文字：倒计时、未开自动继续、正在继续、等待恢�
   assert.match(quotaWaitHint(wait({ autoResume: false }), now), /^已关闭，这个会话不会自动继续/);
 });
 
+test('标签文字：已恢复但未开自动继续；只有原文时间时写“预计 X 后恢复”', () => {
+  const due = wait({ phase: 'recovered', retryAt: now - 60_000 });
+  assert.equal(quotaPillLabel({ ...due, autoResume: false }, now), '额度 · 已恢复，未开自动继续');
+  assert.equal(quotaPillLabel(due, now), '额度 · 正在继续');
+  assert.match(quotaWaitHint({ ...due, autoResume: false }, now), /^额度已恢复。开启后 30 秒内检查会话并继续/);
+  assert.equal(quotaWaitHint(due, now), '额度已恢复，30 秒内检查会话并继续');
+  const estimated = wait({ phase: 'estimated' });
+  assert.equal(quotaPillLabel(estimated, now), '额度 · 预计 2小时05分后恢复');
+  assert.equal(quotaPillLabel({ ...estimated, autoResume: false }, now), '额度 · 未开自动继续');
+  assert.equal(quotaPillLabel({ ...estimated, retryAt: now - 1 }, now), '额度 · 等待恢复');
+  assert.match(quotaWaitHint(estimated, now), /^额度预计 2小时 05分 00秒后恢复（按消息中的时间估算）/);
+  assert.doesNotMatch(quotaPillLabel(estimated, now), /后继续/);
+});
+
 function fakeRpc(initial: QuotaWait[]) {
   const state = { waits: initial, enabled: new Map<string, boolean>(), failWaits: false, failSet: false, calls: [] as string[] };
   const rpc = async (contract: { name: string }, input: any) => {
@@ -176,4 +190,162 @@ test('registerQuotaResume：模块运行时同时注册卡片和标签，清理�
     assert.deepEqual(Object.keys(visible()), ['a1']);
   } finally { dispose(); }
   assert.deepEqual(visible(), {});
+});
+
+/** 按调用顺序挂起指定 RPC，测试决定返回顺序。 */
+function gated(rpc: (contract: { name: string }, input: any) => Promise<any>, names: string[]) {
+  const pending: Array<{ name: string; release(): void }> = [];
+  const call = async (contract: { name: string }, input: any) => {
+    if (!names.includes(contract.name)) return rpc(contract, input);
+    const result = await rpc(contract, input);
+    await new Promise<void>(resolve => pending.push({ name: contract.name, release: resolve }));
+    return result;
+  };
+  return { call, pending };
+}
+
+test('请求序号：较早开始的全量轮询晚返回时，不覆盖较新的单会话读取，标签不重新出现', async () => {
+  const fake = fakeRpc([wait()]);
+  const gate = gated(fake.rpc, ['claude-accounts.quota-waits']);
+  const store = createQuotaWaitsStore({ rpc: gate.call as never });
+  const { host, visible } = fakePillHost();
+  const controller = createQuotaPills(host as never, store, (() => null) as never, { now: () => now });
+  const first = store.refresh();
+  await flush();
+  gate.pending.shift()!.release();
+  await first;
+  await flush();
+  assert.deepEqual(Object.keys(visible()), ['a1']);
+
+  // 轮询开始时会话还在等额度；返回前会话开始新一轮，单会话读取先返回。
+  const stale = store.refresh();
+  await flush();
+  fake.state.waits = [];
+  await store.refreshAgent('a1');
+  assert.deepEqual(visible(), {});
+  gate.pending.shift()!.release();
+  await stale;
+  await flush();
+  assert.deepEqual(visible(), {});
+  assert.equal(store.getState().waits.has('a1'), false);
+
+  controller.dispose();
+  store.dispose();
+});
+
+test('请求序号：较早开始的单会话读取晚于较新的全量轮询返回时，不采用', async () => {
+  const fake = fakeRpc([]);
+  const gate = gated(fake.rpc, ['claude-accounts.quota-wait-status']);
+  const store = createQuotaWaitsStore({ rpc: gate.call as never });
+  const single = store.refreshAgent('a1');
+  await flush();
+  fake.state.waits = [wait()];
+  await store.refresh();
+  assert.ok(store.getState().waits.has('a1'));
+  gate.pending.shift()!.release();
+  await single;
+  assert.ok(store.getState().waits.has('a1'), '旧的“不在等额度”结果不采用');
+  store.dispose();
+});
+
+test('全量轮询不重叠：上一次没结束时，新的调用不另发请求', async () => {
+  const fake = fakeRpc([wait()]);
+  const gate = gated(fake.rpc, ['claude-accounts.quota-waits']);
+  const store = createQuotaWaitsStore({ rpc: gate.call as never });
+  const one = store.refresh();
+  const two = store.refresh();
+  assert.equal(one, two);
+  await flush();
+  assert.equal(fake.state.calls.filter(name => name === 'claude-accounts.quota-waits').length, 1);
+  gate.pending.shift()!.release();
+  await one;
+  const three = store.refresh();
+  assert.notEqual(three, one);
+  await flush();
+  assert.equal(fake.state.calls.filter(name => name === 'claude-accounts.quota-waits').length, 2, '前一次结束后才发下一次');
+  gate.pending.shift()!.release();
+  await three;
+  store.dispose();
+});
+
+test('卡片和标签共用状态：任一处切换后，另一处在保存期间立即更新；保存失败恢复原值', async () => {
+  const fake = fakeRpc([wait({ autoResume: false })]);
+  const gate = gated(fake.rpc, ['claude-accounts.set-auto-resume']);
+  const store = createQuotaWaitsStore({ rpc: (async (contract: { name: string }, input: any) => contract.name === 'claude-accounts.retry-status'
+    ? { retryAt: now + 3600_000, enabled: fake.state.enabled.get(input.agentId) ?? false }
+    : gate.call(contract, input)) as never });
+  const { host, visible } = fakePillHost();
+  const controller = createQuotaPills(host as never, store, (() => null) as never, { now: () => now });
+  await store.refresh();
+  await flush();
+  assert.equal(visible().a1, '额度 · 未开自动继续');
+  // 卡片读取自己的状态，选择写进共享状态。
+  const release = store.retain('a1');
+  assert.equal(await store.readCard({ agentId: 'a1', text: 'x' }), now + 3600_000);
+  assert.equal(store.getState().choices.get('a1'), false);
+
+  let notified = 0;
+  const stop = store.subscribe(() => { notified += 1; });
+  // 在卡片上勾选：服务端还没确认，标签已更新。
+  const saving = store.setAutoResume('a1', true);
+  assert.equal(store.getState().choices.get('a1'), true);
+  assert.equal(visible().a1, '额度 · 2小时05分后继续');
+  assert.ok(notified > 0);
+  // 保存期间开始的卡片读取返回旧值，不覆盖。
+  await store.readCard({ agentId: 'a1', text: 'x' });
+  assert.equal(store.getState().choices.get('a1'), true);
+  await flush();
+  gate.pending.shift()!.release();
+  assert.equal(await saving, true);
+  await flush();
+  assert.equal(store.getState().waits.get('a1')!.autoResume, true);
+
+  // 在标签上取消，保存失败：两处都恢复为开启。
+  fake.state.failSet = true;
+  const failing = store.setAutoResume('a1', false);
+  assert.equal(store.getState().choices.get('a1'), false);
+  await assert.rejects(failing, /写入失败/);
+  assert.equal(store.getState().choices.get('a1'), true);
+  assert.equal(visible().a1, '额度 · 2小时05分后继续');
+
+  // 会话不再等额度：卡片仍在时保留选择，卡片关掉后删除。
+  fake.state.waits = [];
+  await store.refresh();
+  assert.equal(store.getState().choices.get('a1'), true);
+  release();
+  assert.equal(store.getState().choices.has('a1'), false);
+  stop();
+  controller.dispose();
+  store.dispose();
+});
+
+test('已恢复、未开自动继续的会话保留标签；开启后文字改为正在继续', async () => {
+  const fake = fakeRpc([wait({ phase: 'recovered', retryAt: now - 60_000, autoResume: false })]);
+  const store = createQuotaWaitsStore({ rpc: fake.rpc as never });
+  const { host, visible } = fakePillHost();
+  const controller = createQuotaPills(host as never, store, (() => null) as never, { now: () => now });
+  await store.refresh();
+  await flush();
+  assert.equal(visible().a1, '额度 · 已恢复，未开自动继续');
+  await store.setAutoResume('a1', true);
+  assert.equal(visible().a1, '额度 · 正在继续');
+  controller.dispose();
+  store.dispose();
+});
+
+test('标签移除时删除工作区和重试时间两个表中的条目', async () => {
+  const fake = fakeRpc([wait(), wait({ agentId: 'a2' })]);
+  const store = createQuotaWaitsStore({ rpc: fake.rpc as never });
+  const { host, visible } = fakePillHost({ a1: 'ws-1', a2: null });
+  const controller = createQuotaPills(host as never, store, (() => null) as never, { now: () => now });
+  await store.refresh();
+  await flush();
+  assert.deepEqual(Object.keys(visible()), ['a1']);
+  assert.deepEqual(controller.tracked(), { pills: 1, workspaces: 1, retryAt: 1 });
+  fake.state.waits = [];
+  await store.refresh();
+  assert.deepEqual(visible(), {});
+  assert.deepEqual(controller.tracked(), { pills: 0, workspaces: 0, retryAt: 0 });
+  controller.dispose();
+  store.dispose();
 });

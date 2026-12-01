@@ -24,6 +24,7 @@ export function createQuotaPills(
 ) {
   const now = options?.now ?? Date.now;
   const pills = new Map<string, Pill>();
+  // 以下两个表只保存在等额度的会话，会话离开等待或标签移除时一起删除。
   const workspaces = new Map<string, string>();
   const resolving = new Set<string>();
   const retryAt = new Map<string, number>();
@@ -68,6 +69,11 @@ export function createQuotaPills(
       pill.registration.remove();
       pills.delete(agentId);
     }
+    for (const agentId of new Set([...workspaces.keys(), ...retryAt.keys()])) {
+      if (waits.has(agentId)) continue;
+      workspaces.delete(agentId);
+      retryAt.delete(agentId);
+    }
     const at = now();
     for (const [agentId, wait] of waits) {
       const label = quotaPillLabel(wait, at);
@@ -89,11 +95,15 @@ export function createQuotaPills(
   sync();
 
   return {
+    /** 内部表的条目数，供测试核对没有残留。 */
+    tracked: () => ({ pills: pills.size, workspaces: workspaces.size, retryAt: retryAt.size }),
     dispose() {
       disposed = true;
       stop();
       for (const pill of pills.values()) pill.registration.remove();
       pills.clear();
+      workspaces.clear();
+      retryAt.clear();
     },
   };
 }

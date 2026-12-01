@@ -196,7 +196,7 @@ export const claudeAccountsModule: Module<ClaudeAccountsSection> = {
         enabled: true,
         accounts,
         quotaName: { enabled: true, lowestRemainingPct: known.length ? Math.min(...known) : null, autoResumeDefault: current.autoResumeDefault, hiddenBuiltinSources: bundledClaudeUsageInstalled() ? [] : ['claude-usage-source'] },
-        error: settings.error(),
+        error: [settings.error(), service.problem()].filter(Boolean).join('；') || null,
       };
     };
     server.handle(rpc.claudeAccountsSnapshot, snapshot);

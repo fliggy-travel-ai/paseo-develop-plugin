@@ -16,8 +16,6 @@ export function createQuotaPillPopover(store: QuotaWaitsStore): ComponentType<Pl
     const [saving, setSaving] = useState(false);
     const [saveFailed, setSaveFailed] = useState(false);
     const [readFailed, setReadFailed] = useState(false);
-    // 保存中先显示用户刚选的值，失败时恢复。
-    const [pending, setPending] = useState<boolean | null>(null);
 
     useEffect(() => {
       if (!agentId) return;
@@ -36,10 +34,10 @@ export function createQuotaPillPopover(store: QuotaWaitsStore): ComponentType<Pl
       </View>;
     }
 
-    const enabled = pending ?? wait.autoResume;
+    // 共享状态在保存期间已显示新值，失败时恢复；卡片读同一份，同时更新。
+    const enabled = wait.autoResume;
     const toggle = async () => {
       const next = !enabled;
-      setPending(next);
       setSaving(true);
       setSaveFailed(false);
       try {
@@ -47,7 +45,6 @@ export function createQuotaPillPopover(store: QuotaWaitsStore): ComponentType<Pl
       } catch {
         setSaveFailed(true);
       } finally {
-        setPending(null);
         setSaving(false);
       }
     };
@@ -55,7 +52,7 @@ export function createQuotaPillPopover(store: QuotaWaitsStore): ComponentType<Pl
     return <View style={box}>
       <Text style={{ color: theme.colors.foreground, fontWeight: '600' }}>Claude 额度已用尽</Text>
       <AutoResumeToggle theme={theme} enabled={enabled} saving={saving} onToggle={() => void toggle()} />
-      <Text style={muted}>{saveFailed ? '保存失败，请重试' : quotaWaitHint({ ...wait, autoResume: enabled }, now)}</Text>
+      <Text style={muted}>{saveFailed ? '保存失败，请重试' : quotaWaitHint(wait, now)}</Text>
       {readFailed || state.error ? <Text style={muted}>状态可能不是最新，正在重试读取</Text> : null}
     </View>;
   };

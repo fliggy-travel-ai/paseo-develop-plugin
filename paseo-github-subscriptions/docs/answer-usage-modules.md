@@ -29,10 +29,21 @@
 - **聊天中的额度不足卡片**：客户端在 `usage.claudeAccounts` 运行时同时为 `assistant_message`（`quota-resume`）、`error`（`quota-resume-error`）和 `notification`（`quota-resume-notification`）三种时间线条目注册转换器，匹配 5 小时/会话额度提示并渲染带倒计时与「额度恢复后自动继续」开关的卡片；不含额度提示的条目保持原样。插件重载瞬间若 `modules.status` 暂时失败会有限次重试。`claude-accounts.retry-status` 核对末尾条目类型、内容与时间戳（允许 5 秒内的实时流偏差），避免同一会话重复出现相同提示时出现多张卡片；后台尚未记录 `retryAt` 时按提示中的重置时间与时区（例如 `· resets 2:50am (America/New_York)`）换算倒计时。
 - **输入框上方的额度标签**：Paseo 把助手消息依次交给各插件改写，只采用第一个接手的结果，顺序按插件名排列。better-paseo 等插件先接手时，上面的卡片不显示。为此客户端另按会话注册 composer pill（`addComposerPill`，标签 ID `quota-resume`），数据来自服务端，不读消息原文：
   - 服务端在 Claude 会话一轮结束、识别到额度用尽时记录检测结果（`detections.json`，含检测时间和原文中的重置时间）。后台从额度来源确认重置时间后排上任务（`jobs.json`）。`claude-accounts.quota-waits` 列出所有在等额度的会话，`claude-accounts.quota-wait-status {agentId}` 返回单个会话；`quota-waits` 已加入 `scripts/rpc.ts` 的只读允许列表。
-  - 状态：`waiting`（重置前，`retryAt` 为预计继续时间，有任务时取任务时间，否则取原文时间，均加 30 秒宽限）、`checking`（已识别额度用尽，重置时间未确认）、`resuming`（已到时间且自动继续开着，正在检查会话并发送）。自动继续关着、重置时间已过时视为额度已恢复，不再返回。
-  - 标签文字：自动继续开着时为“额度 · 2小时05分后继续”“额度 · 正在继续”或“额度 · 等待恢复”；关着时为“额度 · 未开自动继续”。点开后是「额度恢复后自动继续」开关和精确到秒的说明。开关与卡片共用 `claude-accounts.set-auto-resume`、`enabled-agents.json` 和 `disabled-agents.json`。
-  - 客户端每 15 秒读一次 `quota-waits` 并重算标签文字；偶发读取失败保留上次结果，连续三次失败清空标签。会话开始新轮次（已继续）、发送完成、归档，或补查期限（6 小时）结束而未排上任务时，服务端删除检测记录，标签随之消失。
-  - 插件重启时载入未过期的检测记录；扫描已有会话后，已不在等额度的会话（例如已在运行）的记录被删除。`detections.json` 损坏时报错并保留原文件，本次只在内存中记录。
+  - 状态（`retryAt` 均已加 30 秒宽限）：
+    - `waiting`：已排上继续任务，重置前；`retryAt` 为继续时间。
+    - `estimated`：还没排上任务，只有消息原文中的重置时间，且时间未到；`retryAt` 为预计恢复时间，不能确认会继续。
+    - `checking`：已识别额度用尽，重置时间未确认。
+    - `resuming`：已到时间且自动继续开着，正在检查会话并发送。
+    - `recovered`：已到时间且自动继续关着。额度已恢复，标签保留；用户开启自动继续后，下一次检查（30 秒内）继续。
+  - 标签文字：`recovered` 为“额度 · 已恢复，未开自动继续”。其他状态在自动继续关着时为“额度 · 未开自动继续”；开着时为“额度 · 2小时05分后继续”（`waiting`）、“额度 · 预计 2小时05分后恢复”（`estimated`）、“额度 · 正在继续”或“额度 · 等待恢复”。点开后是「额度恢复后自动继续」开关和精确到秒的说明。开关与卡片共用 `claude-accounts.set-auto-resume`、`enabled-agents.json` 和 `disabled-agents.json`。
+  - 客户端共享状态：卡片、标签和弹出层读同一份客户端状态（`client/quota-resume/waits-store.ts`）。任一处切换开关后，其他处在保存期间就显示新值；保存失败时一起恢复原值。每个请求按开始顺序编号，只采用最新的结果：较早开始的全量轮询不覆盖较新的单会话读取；保存期间或保存完成前开始的读取不覆盖选择。全量轮询不重叠。
+  - 客户端每 15 秒读一次 `quota-waits` 并重算标签文字；偶发读取失败保留上次结果，连续三次失败清空标签。会话开始新轮次（已继续）、发送完成、归档，或补查期限（6 小时）结束而未排上任务时，服务端删除检测记录和任务，标签随之消失。
+  - 插件重启时载入未过期的检测记录，再列出已有会话并逐个检查；列出成功后，已不在等额度的会话（例如已在运行）的记录被删除。列出失败时保留记录，下一次检查（30 秒后）重试；单个会话检查失败时保留它的记录，直到补查期限结束。
+- **状态文件损坏与停止**：`jobs.json`、`enabled-agents.json`、`disabled-agents.json` 或 `detections.json` 读不出内容时，报错（插件日志和设置页的错误信息），保留原文件，不覆盖：
+  - `jobs.json` 损坏：不记录额度用尽、不排任务、不发送继续消息，不显示额度标签。
+  - 选择文件损坏：保存选择时报错，界面显示“保存失败”。
+  - `detections.json` 损坏：检测记录只在内存中保存。
+  - 修复或移走文件后重载插件。插件停止后不再写这几个文件，正在进行的发送结束后也只改内存；保存选择报错。
 - **状态目录** `~/.paseo/github-subscriptions/quota/`：`jobs.json`、`detections.json`、`enabled-agents.json`、`disabled-agents.json`、`usage-history.json`、`cross-user-providers.json`、`cross-user-cache.json`、`renewal/`、`settings.json`、`membership-renewals.json`。账号显示标签在 `~/.paseo/github-subscriptions/labels.json`（隐藏邮箱 → 显示名称）。
 - **会员到期**：设置页通过 `claude-membership.list` 和 `claude-membership.set` 读写当前主机的 `quota/membership-renewals.json`。使用 Anthropic 返回的邮箱做索引。Apple 登录使用隐藏邮箱，账号显示标签只影响名称。每个邮箱只列一次。仅由内置 `claude` 来源提供额度卡片的默认账号不开放填写。已保存但离开插件额度账号列表的条目标注「账号已不在本机」，仅可清除。额度模块未在当前主机运行时，页面提示无法设置。独立用户通过已有额度查询结果确认身份，打开设置页不会发起额度查询。填写与清除在下一次插件额度报告中生效。插件在可用报告中添加 `membership_renewal`，覆盖本用户和独立用户账号。额度报告为 `error` 或 `unavailable` 时，没有 `details` 字段，卡片不显示「会员到期」。
 - **续费时间**：日期和时间采用北京时间（Asia/Shanghai）。当月缺少所填日期时使用月末。续费时刻过去后使用下月日期。倒计时按完整单位显示天和小时、小时和分钟、或分钟。剩余时间不足 3 天时为警告色，不足 1 天时为危险色。尚未填写的账号不显示明细。状态文件不可读时设置页报错，插件保留文件及其他额度数据。

@@ -17,14 +17,14 @@ test('deriveQuotaWait：任务、发送中、检测记录和过期的组合', ()
   assert.equal(deriveQuotaWait(base), null);
   assert.deepEqual(deriveQuotaWait({ ...base, job }), { agentId: 'a', phase: 'waiting', retryAt: now + 3600_000 + GRACE, autoResume: true });
   assert.deepEqual(deriveQuotaWait({ ...base, job, autoResume: false }), { agentId: 'a', phase: 'waiting', retryAt: now + 3600_000 + GRACE, autoResume: false });
-  // 到期：开着显示正在继续；关着视为额度已恢复，不再显示。
+  // 到期：开着为正在继续；关着为已恢复，标签保留，可以补开自动继续。
   const due = now + 3600_000 + GRACE;
   assert.equal(deriveQuotaWait({ ...base, job, now: due })!.phase, 'resuming');
-  assert.equal(deriveQuotaWait({ ...base, job, now: due, autoResume: false }), null);
+  assert.deepEqual(deriveQuotaWait({ ...base, job, now: due, autoResume: false }), { agentId: 'a', phase: 'recovered', retryAt: due, autoResume: false });
   assert.deepEqual(deriveQuotaWait({ ...base, job: { ...job, phase: 'sending' } }), { agentId: 'a', phase: 'resuming', retryAt: null, autoResume: true });
-  // 只有检测记录：原文重置时间未到时倒计时，否则等待确认；超过补查期限不再显示。
+  // 只有检测记录：原文重置时间未到时为预计恢复，否则等待确认；超过补查期限不再显示。
   const detection = { agentId: 'a', detectedAt: now, hintResetAt: now + 600_000 };
-  assert.deepEqual(deriveQuotaWait({ ...base, detection }), { agentId: 'a', phase: 'waiting', retryAt: now + 600_000 + GRACE, autoResume: true });
+  assert.deepEqual(deriveQuotaWait({ ...base, detection }), { agentId: 'a', phase: 'estimated', retryAt: now + 600_000 + GRACE, autoResume: true });
   assert.equal(deriveQuotaWait({ ...base, detection, now: now + 700_000 })!.phase, 'checking');
   assert.equal(deriveQuotaWait({ ...base, detection: { ...detection, hintResetAt: null } })!.phase, 'checking');
   assert.equal(deriveQuotaWait({ ...base, detection, now: now + 7 * 3600_000 }), null);
@@ -79,7 +79,7 @@ test('额度用尽但重置时间未确认：记录检测结果并写盘，标�
     await service.consider('a1', TEXT_WITH_RESET);
     assert.equal(service.retryAt('a1'), null);
     const hint = Date.parse('2026-10-30T13:30:00Z') + GRACE;
-    assert.deepEqual(service.waitState('a1'), { agentId: 'a1', phase: 'waiting', retryAt: hint, autoResume: false });
+    assert.deepEqual(service.waitState('a1'), { agentId: 'a1', phase: 'estimated', retryAt: hint, autoResume: false });
     assert.deepEqual(service.waitStates().map(wait => wait.agentId), ['a1']);
     const file = join(state, 'detections.json');
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), [{ agentId: 'a1', detectedAt: now, hintResetAt: Date.parse('2026-10-30T13:30:00Z') }]);
@@ -124,7 +124,7 @@ test('确认重置时间后按任务倒计时；到期发送后标签消失，�
   });
 });
 
-test('自动继续关着：到期后视为额度已恢复，标签消失，不发送', async () => {
+test('自动继续关着：到期后标签保留为已恢复，不发送；补开后下一次检查只发送一次，标签消失', async () => {
   await withCli(async ({ clock, usage, sent }) => {
     usage(exhausted());
     const service = new ResumeService();
@@ -132,8 +132,27 @@ test('自动继续关着：到期后视为额度已恢复，标签消失，不�
     assert.equal(service.waitState('a1')!.autoResume, false);
     clock.now = now + 3600_000 + GRACE;
     await service.tick();
-    assert.equal(service.waitState('a1'), null);
+    assert.deepEqual(service.waitState('a1'), { agentId: 'a1', phase: 'recovered', retryAt: now + 3600_000 + GRACE, autoResume: false });
     assert.equal(sent(), 0);
+    service.setEnabled('a1', true);
+    assert.equal(service.waitState('a1')!.phase, 'resuming');
+    await service.tick();
+    await service.tick();
+    assert.equal(sent(), 1);
+    assert.equal(service.waitState('a1'), null);
+    service.stop();
+  });
+});
+
+test('自动继续关着、额度已恢复：会话开始新一轮后标签消失', async () => {
+  await withCli(async ({ clock, usage }) => {
+    usage(exhausted());
+    const service = new ResumeService();
+    await service.consider('a1', TEXT);
+    clock.now = now + 3600_000 + GRACE + 60_000;
+    assert.equal(service.waitState('a1')!.phase, 'recovered');
+    await service.cancel('a1');
+    assert.equal(service.waitState('a1'), null);
     service.stop();
   });
 });
@@ -182,7 +201,7 @@ test('检测记录文件损坏：报错并保留原内容，本次只在内存�
       service.stop();
       console.error = original;
     }
-    assert.equal(service.waitState('a1')!.phase, 'waiting');
+    assert.equal(service.waitState('a1')!.phase, 'estimated');
     assert.equal(readFileSync(file, 'utf8'), '{broken');
     assert.ok(errors.some(line => String(line).includes('已损坏')));
   });
@@ -206,10 +225,124 @@ else console.log('[]');`, { mode: 0o755 });
     await until(() => calls() === 2);
     writeFileSync(join(dir, 'release-0'), '');
     await old;
-    assert.equal(service.waitState('a1')!.phase, 'waiting');
+    assert.equal(service.waitState('a1')!.phase, 'estimated');
     writeFileSync(join(dir, 'release-1'), '');
     await fresh;
-    assert.equal(service.waitState('a1')!.phase, 'waiting');
+    assert.equal(service.waitState('a1')!.phase, 'estimated');
     service.stop();
+  });
+});
+
+test('重启时列出会话失败：保留旧检测记录，下一次检查重试列出，成功后按规则清理', async () => {
+  await withCli(async ({ dir, state, listed }) => {
+    const first = new ResumeService();
+    await first.consider('gone', TEXT_WITH_RESET);
+    first.stop();
+    assert.ok(existsSync(join(state, 'detections.json')));
+    const put = writeFileSync;
+    put(join(dir, 'ls.json'), 'not json');
+    const restarted = new ResumeService();
+    await restarted.start();
+    assert.deepEqual(restarted.waitStates().map(wait => wait.agentId), ['gone']);
+    listed([]);
+    await restarted.tick();
+    assert.deepEqual(restarted.waitStates(), []);
+    assert.deepEqual(JSON.parse(readFileSync(join(state, 'detections.json'), 'utf8')), []);
+    restarted.stop();
+  });
+});
+
+test('重启时单个会话检查失败：保留它的检测记录', async () => {
+  await withCli(async ({ dir, listed }) => {
+    const first = new ResumeService();
+    await first.consider('a1', TEXT_WITH_RESET);
+    first.stop();
+    listed([{ id: 'a1', provider: 'claude', status: 'idle' }]);
+    writeFileSync(join(dir, 'snapshot.json'), 'not json');
+    const restarted = new ResumeService();
+    await restarted.start();
+    assert.deepEqual(restarted.waitStates().map(wait => wait.agentId), ['a1']);
+    restarted.stop();
+  });
+});
+
+test('jobs.json 损坏：报错并保留原文件，不排任务、不发送、不写盘；设置页显示原因', async () => {
+  await withCli(async ({ state, usage, clock, sent }) => {
+    usage(exhausted());
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    const file = join(state, 'jobs.json');
+    writeFileSync(file, '[{broken', { mode: 0o600 });
+    writeFileSync(join(state, 'detections.json'), JSON.stringify([{ agentId: 'old', detectedAt: now, hintResetAt: null }]), { mode: 0o600 });
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => { errors.push(args.join(' ')); };
+    const service = new ResumeService({ autoResumeDefault: () => true });
+    try {
+      await service.start();
+      await service.consider('a1', TEXT_WITH_RESET);
+      await service.cancel('a1');
+      clock.now = now + 3600_000 + GRACE;
+      await service.tick();
+    } finally {
+      service.stop();
+      console.error = original;
+    }
+    assert.equal(readFileSync(file, 'utf8'), '[{broken');
+    assert.equal(service.waitState('a1'), null);
+    assert.equal(service.pendingCount(), 0);
+    assert.equal(sent(), 0);
+    assert.ok(errors.some(line => line.includes('jobs.json 已损坏')));
+    assert.match(service.problem() ?? '', /jobs\.json.*自动继续已停止/);
+    assert.deepEqual(service.waitStates(), []);
+    assert.deepEqual(JSON.parse(readFileSync(join(state, 'detections.json'), 'utf8')).map((entry: { agentId: string }) => entry.agentId), ['old']);
+  });
+});
+
+test('选择文件损坏：保存选择时报错，保留原文件和原内存状态', async () => {
+  await withCli(async ({ state }) => {
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    writeFileSync(join(state, 'enabled-agents.json'), '{broken', { mode: 0o600 });
+    const service = new ResumeService();
+    const original = console.error;
+    console.error = () => {};
+    try { await service.start(); } finally { console.error = original; }
+    assert.throws(() => service.setEnabled('a1', true), /已损坏/);
+    assert.equal(service.isEnabled('a1'), false);
+    assert.equal(readFileSync(join(state, 'enabled-agents.json'), 'utf8'), '{broken');
+    assert.equal(existsSync(join(state, 'disabled-agents.json')), false);
+    await service.forget('a1');
+    assert.equal(readFileSync(join(state, 'enabled-agents.json'), 'utf8'), '{broken');
+    assert.match(service.problem() ?? '', /enabled-agents\.json/);
+    service.stop();
+  });
+});
+
+test('停止后不写状态文件：保存选择报错，取消任务和发送结束都不写盘', async () => {
+  await withCli(async ({ dir, state, usage, clock }) => {
+    usage(exhausted());
+    const service = new ResumeService({ autoResumeDefault: () => true });
+    await service.consider('a1', TEXT);
+    await service.consider('a2', TEXT);
+    const jobs = join(state, 'jobs.json');
+    const before = readFileSync(jobs, 'utf8');
+    // 发送命令等放行文件出现才返回，期间停止插件。
+    writeFileSync(join(dir, 'paseo'), `#!/usr/bin/env node
+const fs=require('fs'),p=require('path'),d=process.env.PASEO_HOME,c=process.argv[2];
+if(c==='inspect'){const s=JSON.parse(fs.readFileSync(p.join(d,'snapshot.json'),'utf8'));s.Id=process.argv[3];console.log(JSON.stringify(s));}
+else if(c==='send'){fs.appendFileSync(p.join(d,'sending'),'x');const t=setInterval(()=>{if(fs.existsSync(p.join(d,'release'))){clearInterval(t);console.log('{}');}},20);}
+else console.log('[]');`, { mode: 0o755 });
+    clock.now = now + 3600_000 + GRACE;
+    const ticking = service.tick();
+    for (let i = 0; i < 200 && !existsSync(join(dir, 'sending')); i += 1) await new Promise(resolve => setTimeout(resolve, 20));
+    const sending = readFileSync(jobs, 'utf8');
+    assert.notEqual(sending, before);
+    service.stop();
+    writeFileSync(join(dir, 'release'), '');
+    await ticking;
+    assert.equal(readFileSync(jobs, 'utf8'), sending);
+    await service.cancel('a2');
+    assert.equal(readFileSync(jobs, 'utf8'), sending);
+    assert.throws(() => service.setEnabled('a1', false), /已停止/);
+    assert.equal(existsSync(join(state, 'disabled-agents.json')), false);
   });
 });

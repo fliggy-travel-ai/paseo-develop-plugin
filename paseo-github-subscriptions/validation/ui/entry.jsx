@@ -31,15 +31,27 @@ if (params.get('membership') === 'off') {
   quotaModule.enabled = false;
   quotaModule.state = 'off';
 }
-// ?quota=on|off|checking：主会话在等额度（自动继续开、关、重置时间未确认），输入框上方显示额度标签。
+// ?quota=on|off|checking|estimated|recovered：主会话在等额度，输入框上方显示额度标签。
+// on/off：已排上任务，约 2 小时后继续，自动继续开或关；checking：重置时间未确认；
+// estimated：只有消息原文中的重置时间；recovered：重置时间已过，自动继续关着。
 const quota = params.get('quota');
 if (quota) {
+  const phases = { on: 'waiting', off: 'waiting', checking: 'checking', estimated: 'estimated', recovered: 'recovered' };
+  const retryAt = { checking: null, recovered: Date.now() - 10 * 60_000 };
   handle.daemon.quotaWaits = [{
     agentId: 'agent-main',
-    phase: quota === 'checking' ? 'checking' : 'waiting',
-    retryAt: quota === 'checking' ? null : Date.now() + (2 * 60 + 5) * 60_000,
-    autoResume: quota !== 'off',
+    phase: phases[quota] ?? 'waiting',
+    retryAt: quota in retryAt ? retryAt[quota] : Date.now() + (2 * 60 + 5) * 60_000,
+    autoResume: quota !== 'off' && quota !== 'recovered',
   }];
+}
+// ?click=<文字>：渲染后点击第一个包含这段文字的可点元素，例如点开额度标签，用于无头浏览器截图弹出层。
+const clickText = params.get('click');
+if (clickText) {
+  setTimeout(() => {
+    const target = [...document.querySelectorAll('[role="button"], [tabindex="0"]')].reverse().find(element => element.textContent?.includes(clickText));
+    target?.click();
+  }, 1500);
 }
 handle.consoleLog = consoleLog;
 window.__ghsub = {
