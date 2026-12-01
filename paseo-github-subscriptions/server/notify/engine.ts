@@ -9,6 +9,12 @@ import {
   type AgentInfo,
   type EventName,
 } from "./protocol.ts";
+
+const QUOTA_ERROR_PREFIX = "quota-error:";
+export function quotaErrorKey(agentId: string, resetAt: number): string {
+  return `${QUOTA_ERROR_PREFIX}${JSON.stringify([agentId, resetAt])}`;
+}
+
 export interface Notice {
   id: string;
   key: string;
@@ -162,6 +168,7 @@ export class Engine {
     outcome: unknown,
     target?: Target,
     now = Date.now(),
+    quotaKey?: string,
   ) {
     let turn = this.state.turns![agentId];
     if (!turn || turn.providerTurnId !== turnId) {
@@ -176,7 +183,7 @@ export class Engine {
       child && !target ? "subagent_done" : kind === "failed" ? "error" : child ? "subagent_done" : "turn_end",
       agentId,
       { turnId, outcome, ...(child && !target ? {orphaned:true}: {}) },
-      `turn:${agentId}:${turn.id}`,
+      (main && kind === "failed" && quotaKey) || `turn:${agentId}:${turn.id}`,
       target,
       undefined,
       now,
@@ -263,6 +270,8 @@ export class Engine {
         ? (this.config.coalesceWindowSeconds || 0) * 1000
         : 0;
     this.state.outbox.push({ notice, attempts: 0, next: now + delay });
+    // 额度窗口只建一次事件。合并、过期或重载清理队列后，仍保留去重键。
+    if (event === "error" && key.startsWith(QUOTA_ERROR_PREFIX)) this.state.seen[key] = now;
     await this.save(this.state);
   }
   async asked(

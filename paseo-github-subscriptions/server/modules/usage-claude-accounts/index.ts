@@ -18,7 +18,7 @@ import { readLabels, setLabel } from './labels-file.ts';
 import { migrateLegacyClaudeQuota } from './migrate.ts';
 import { bundledClaudeUsageInstalled, discoverAccounts, isClaudeProvider } from './providers.ts';
 import { QuotaLabelService } from './quota-labels.ts';
-import { canResumeAgent, cli, ResumeService } from './resume.ts';
+import { canResumeAgent, cli, isQuotaError, ResumeService } from './resume.ts';
 
 const ICON = 'server/vendor/paseo-0.15.0/claude-usage-source/icon.svg';
 
@@ -112,22 +112,31 @@ export const claudeAccountsModule: Module<ClaudeAccountsSection> = {
       service.setEnabled(agentId, enabled);
       return { enabled: service.isEnabled(agentId) };
     });
-    const removeStart = server.on?.('agent.turn_started', async ({ agent }) => {
-      if (isClaudeProvider(agent.provider)) await service.cancel(agent.id);
+    const removeStart = server.on?.('agent.turn_started', ({ agent, turnId }) => {
+      if (isClaudeProvider(agent.provider)) service.turnStarted(agent.id, turnId);
     }) ?? (() => {});
     const removeArchive = server.on?.('agent.archived', async ({ agent }) => { await service.forget(agent.id); }) ?? (() => {});
     const removeEnd = server.on?.('agent.turn_ended', async (event, { paseo }) => {
-      if (!isClaudeProvider(event.agent.provider) || event.outcome.kind === 'canceled') return;
+      if (!isClaudeProvider(event.agent.provider)) return;
       try {
-        const page = await paseo.agents.ref(event.agent.id).timeline.refetch({ direction: 'tail', limit: 100 });
-        let messages = '';
-        for (const { item } of page.entries) {
-          if (item.type === 'user_message') messages = '';
-          else if (item.type === 'assistant_message') messages += item.text + '\n';
-          else if (item.type === 'error' || item.type === 'notification') messages += item.message + '\n';
-        }
-        if (event.outcome.kind === 'failed') messages += '\n' + event.outcome.error.message;
-        await service.consider(event.agent.id, messages);
+        await service.turnEnded(event.agent.id, event.turnId, async () => {
+          if (event.outcome.kind === 'canceled') return '';
+          const error = event.outcome.kind === 'failed' ? event.outcome.error.message : '';
+          if (isQuotaError(error) && rpc.parseQuotaResetAt(error) !== null) return error;
+          let messages = '';
+          try {
+            const page = await paseo.agents.ref(event.agent.id).timeline.refetch({ direction: 'tail', limit: 100 });
+            for (const { item, turnId } of page.entries) {
+              if (event.turnId !== null && turnId != null && turnId !== event.turnId) continue;
+              if (item.type === 'user_message') messages = '';
+              else if (item.type === 'assistant_message') messages += item.text + '\n';
+              else if (item.type === 'error' || item.type === 'notification') messages += item.message + '\n';
+            }
+          } catch {
+            console.warn('无法读取 Claude 轮次时间线，使用轮次结果检查额度。');
+          }
+          return messages + error;
+        });
       } catch (error) { console.warn('无法检查 Claude 会话：', String(error)); }
     });
     void service.start();
