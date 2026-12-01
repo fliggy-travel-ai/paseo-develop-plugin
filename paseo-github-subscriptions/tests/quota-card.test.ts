@@ -23,10 +23,16 @@ function createFakeClient(moduleState: 'running' | 'off' | 'error') {
   const transformers: RegisteredTransformer[] = [];
   const renderers: RegisteredRenderer[] = [];
   const removed: string[] = [];
+  const pills: Array<{ agentId: string; label?: string }> = [];
   const client = {
-    rpc: async () => ({
-      modules: [{ id: 'usage.claudeAccounts', state: moduleState }],
-    }),
+    rpc: async (contract: { name: string }) => contract.name === 'claude-accounts.quota-waits'
+      ? { waits: [] }
+      : { modules: [{ id: 'usage.claudeAccounts', state: moduleState }] },
+    paseo: { agents: { ref: (agentId: string) => ({ id: agentId, workspaceId: 'ws', refresh: async () => null }) } },
+    addComposerPill(entry: { agentId: string; button: { label?: string } }) {
+      pills.push({ agentId: entry.agentId, label: entry.button.label });
+      return { update() {}, remove() { removed.push(`pill:${entry.agentId}`); } };
+    },
     addTimelineTransformer(entry: RegisteredTransformer) {
       if (transformers.some(existing => existing.id === entry.id)) {
         throw new Error(`Duplicate timeline transformer: ${entry.id}`);
@@ -43,7 +49,7 @@ function createFakeClient(moduleState: 'running' | 'off' | 'error') {
       };
     },
   };
-  return { client, transformers, renderers, removed };
+  return { client, transformers, renderers, removed, pills };
 }
 
 function runHostTransform(transformers: RegisteredTransformer[], item: any, phase: 'streaming' | 'complete' = 'complete') {
@@ -141,17 +147,19 @@ test('registerQuotaResume 同时转换 error 和 assistant_message 额度提示�
 test('registerQuotaResume 在重载瞬间 modules.status 暂时失败时会重试并成功注册', async () => {
   const fake = createFakeClient('running');
   let calls = 0;
-  fake.client.rpc = async () => {
+  fake.client.rpc = async (contract: { name: string }) => {
+    if (contract.name === 'claude-accounts.quota-waits') return { waits: [] };
     calls += 1;
     if (calls < 3) throw new Error('reloading');
     return { modules: [{ id: 'usage.claudeAccounts', state: 'running' }] };
   };
   const dispose = registerQuotaResume(fake.client as never, { retryDelayMs: 5, maxAttempts: 5 });
-  await new Promise(resolve => setTimeout(resolve, 40));
-  assert.equal(calls, 3);
-  assert.equal(fake.transformers.length, 3);
-  assert.equal(fake.renderers.length, 1);
-  dispose();
+  try {
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(calls, 3);
+    assert.equal(fake.transformers.length, 3);
+    assert.equal(fake.renderers.length, 1);
+  } finally { dispose(); }
 });
 
 test('usage.claudeAccounts 未运行时不注册额度不足卡片转换器，避免与旧插件重复出卡', async () => {

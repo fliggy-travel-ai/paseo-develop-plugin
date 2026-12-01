@@ -6,7 +6,7 @@ import { makeBrowser, makePresence } from './control-fixtures.ts';
 import type { BrowserBindingInput, BrowserSettings } from '../../shared/browser.ts';
 import type { PresenceSettings } from '../../shared/presence.ts';
 import type { AgentDefaultRule, DefaultsSnapshot } from '../../shared/defaults.ts';
-import type { ClaudeAccountsSnapshot } from '../../shared/claude-accounts.ts';
+import type { ClaudeAccountsSnapshot, QuotaWait } from '../../shared/claude-accounts.ts';
 import type { MembershipAccount, MembershipRenewal } from '../../shared/claude-membership.ts';
 import type { EscalationSnapshot } from '../../shared/escalation.ts';
 import type { EscalationWindow } from '../../client/control-store.ts';
@@ -46,6 +46,8 @@ export class FakeDaemon {
   presence = makePresence();
   adspowerApiKeyConfigured = false;
   heartbeats = new Map<string, Heartbeat[]>();
+  /** 在等额度的会话；默认为空，预览用 ?quota= 打开。 */
+  quotaWaits: QuotaWait[] = [];
   private heartbeatSeq = 1;
   state: Snapshot;
   defaults: DefaultsSnapshot = {
@@ -616,6 +618,14 @@ export class FakeDaemon {
         if (next.length > 0) this.heartbeats.set(agentId, next);
         else this.heartbeats.delete(agentId);
         return { heartbeats: next };
+      }
+      case 'claude-accounts.quota-waits':
+        return { waits: this.quotaWaits };
+      case 'claude-accounts.quota-wait-status':
+        return { wait: this.quotaWaits.find(item => item.agentId === input.agentId) ?? null };
+      case 'claude-accounts.set-auto-resume': {
+        this.quotaWaits = this.quotaWaits.map(item => item.agentId === input.agentId ? { ...item, autoResume: input.enabled === true } : item);
+        return { enabled: input.enabled === true };
       }
       default:
         throw new Error(`未知调用 ${name}`);

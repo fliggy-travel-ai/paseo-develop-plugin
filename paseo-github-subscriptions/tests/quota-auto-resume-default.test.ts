@@ -58,12 +58,13 @@ test('选择写入开启和关闭两个文件，重启后读回；归档会话�
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'enabled-agents.json'), 'utf8')), ['on']);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'disabled-agents.json'), 'utf8')), ['off']);
     const second = new ResumeService({ directory: dir, autoResumeDefault: () => true });
-    await second.start(); second.stop();
+    await second.start();
     assert.equal(second.isEnabled('on'), true);
     assert.equal(second.isEnabled('off'), false);
     assert.deepEqual(second.explicitCounts(), { enabled: 1, disabled: 1 });
     await second.forget('off');
     assert.equal(second.isEnabled('off'), true);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'disabled-agents.json'), 'utf8')), []);
+    second.stop();
   } finally { done(); }
 });

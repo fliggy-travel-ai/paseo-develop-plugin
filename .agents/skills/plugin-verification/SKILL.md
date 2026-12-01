@@ -137,6 +137,18 @@ description: 开发自动化插件每次改动、部署或 Paseo 升级后做真
     - 不要为验收删除真实需求的文件。`retentionDays` 到期删除只用单元测试覆盖。
 11. **日志**：两台主机本次重载后，`paseo plugin logs github-subscriptions` 没有任务概览相关的报错。
 
+### 7. 额度续期（额度用尽后自动继续）
+
+涉及模块：`usage.claudeAccounts` 的自动继续部分、`client/quota-resume/`。在 Mac mini 和 MacBook 各做一次，其中至少一台装有 better-paseo。
+
+1. **服务端状态**：找一个刚报额度用尽的 Claude 会话（或等待真实额度用尽）。运行 `scripts/rpc.ts claude-accounts.quota-waits '{}'`，核对该会话出现，`phase`、`retryAt` 与 `paseo usage --agent <会话> --json` 的 5 小时窗口重置时间（加 30 秒）一致；`autoResume` 与 `quota/enabled-agents.json`、`disabled-agents.json` 和默认值一致。
+2. **标签**：在真实 Paseo 客户端打开该会话，输入框上方有额度标签，倒计时与 `retryAt` 相差不超过一分钟。装 better-paseo 的主机上，聊天中没有额度卡片时标签仍显示。
+3. **开关**：点开标签切换「额度恢复后自动继续」，读回 `quota-waits` 的 `autoResume` 和两个选择文件；没装 better-paseo 的主机上，卡片勾选框立即显示同一个值（不等轮询），反向在卡片上切换后标签也立即跟着变。
+4. **预计恢复**：额度刚用尽、后台还没确认重置时间时，`phase` 为 `estimated`，标签写“额度 · 预计 X 后恢复”，不写“后继续”。
+5. **已恢复、未开自动继续**：自动继续关着，等到重置时间过后，核对没有发送，`phase` 为 `recovered`，标签仍显示“额度 · 已恢复，未开自动继续”。在标签中开启自动继续，30 秒内只发送一次继续消息，标签消失。装 better-paseo 的主机必须做这一项：标签是唯一的补开入口。
+6. **消失**：给会话发一条消息（新轮次）后，15 秒内标签消失，`quota-waits` 不再返回该会话；或等到重置时间，自动继续开着时核对只发送一次继续消息、标签消失。
+7. **不替用户重发**：插件日志出现“发送结果未知”时，核对没有第二次发送。
+
 ## 验收报告格式
 
 交付给用户或写入需求 Issue 时，按以下结构如实给出结论（脱敏输出）：

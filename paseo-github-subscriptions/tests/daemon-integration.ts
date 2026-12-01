@@ -109,6 +109,14 @@ try {
   assert.ok(!JSON.stringify(browser).includes('token'));
   await assert.rejects(rpc('browser.pairing'));
   record('新模块默认关闭，独立 RPC 可用，普通快照不泄漏配对令牌');
+  const quotaModule = (await rpc<{ modules: Array<{ id: string; state: string }> }>('modules.status')).modules.find(item => item.id === 'usage.claudeAccounts');
+  if (quotaModule?.state === 'running') {
+    assert.deepEqual(await rpc('claude-accounts.quota-waits'), { waits: [] });
+    assert.deepEqual(await rpc('claude-accounts.quota-wait-status', { agentId: 'missing-quota-agent' }), { wait: null });
+    record('额度等待状态 RPC 经真实守护进程可调用，没有会话在等额度时为空');
+  } else {
+    record('额度模块未运行，跳过额度等待状态 RPC', { state: quotaModule?.state ?? 'missing' });
+  }
   const permissionClient = await connectDaemon(harness.home);
   try { await assert.rejects(permissionClient.approve('missing-validation-agent', 'missing-validation-request')); }
   finally { await permissionClient.close(); }

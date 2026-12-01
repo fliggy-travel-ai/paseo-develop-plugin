@@ -5,7 +5,7 @@ const permitted = new Set([
   'capacity.snapshot', 'capacity.clear-review', 'dispatch.finalize',
   'machine.settings.snapshot', 'escalation.snapshot', 'presence.snapshot', 'provider-quotas.snapshot',
   'providers.quotas.local', 'providers.quotas.fleet',
-  'browser.snapshot', 'browser.usage.snapshot', 'antigravity.snapshot', 'claude-accounts.snapshot',
+  'browser.snapshot', 'browser.usage.snapshot', 'antigravity.snapshot', 'claude-accounts.snapshot', 'claude-accounts.quota-waits',
   'subscriptions.snapshot', 'quiet.snapshot', 'defaults.snapshot', 'modules.status', 'workspace-status.snapshot',
   'task-overview.events',
 ]);
