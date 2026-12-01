@@ -47,6 +47,29 @@ export const quotaSetAutoResume = defineRpc({
   input: z.object({ agentId: z.string(), enabled: z.boolean() }),
   output: z.object({ enabled: z.boolean() }),
 });
+/**
+ * 会话的额度等待状态。waiting：重置前，retryAt 为预计继续时间；checking：已识别额度用尽，重置时间未确认；
+ * resuming：已到时间、自动继续开着，正在检查会话并发送继续消息。
+ */
+export const QuotaWaitSchema = z.strictObject({
+  agentId: z.string(),
+  phase: z.enum(['waiting', 'checking', 'resuming']),
+  retryAt: z.number().nullable(),
+  autoResume: z.boolean(),
+});
+export type QuotaWait = z.infer<typeof QuotaWaitSchema>;
+/** 输入框上方标签用：列出所有在等额度的会话，不依赖消息原文。 */
+export const quotaWaits = defineRpc({
+  name: 'claude-accounts.quota-waits',
+  input: z.object({}),
+  output: z.strictObject({ waits: z.array(QuotaWaitSchema) }),
+});
+/** 按会话读取额度等待状态；wait 为 null 表示不在等额度。 */
+export const quotaWaitStatus = defineRpc({
+  name: 'claude-accounts.quota-wait-status',
+  input: z.object({ agentId: z.string().min(1) }),
+  output: z.strictObject({ wait: QuotaWaitSchema.nullable() }),
+});
 export const quotaRow = z.object({ text: z.string(), messageId: z.string().optional(), phase: z.enum(['streaming', 'complete']) });
 
 export const QUOTA_LIMIT_TEXT = /you(?:'|’)ve hit your (?:(?:session|usage|5.hour) )?limit/i;

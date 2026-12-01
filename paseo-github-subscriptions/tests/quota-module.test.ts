@@ -122,8 +122,12 @@ test('模块启动：注册额度来源和约定的 RPC，状态为运行', asyn
     assert.equal(run.host.status().modules[0]!.state, 'running');
     assert.deepEqual(run.sources.map(source => source.id), ['claude-accounts']);
     assert.deepEqual([...run.handlers.keys()].filter(name => name.startsWith('claude-accounts.')).sort(), [
-      'claude-accounts.configure', 'claude-accounts.rename', 'claude-accounts.retry-status', 'claude-accounts.set-auto-resume', 'claude-accounts.snapshot',
+      'claude-accounts.configure', 'claude-accounts.quota-wait-status', 'claude-accounts.quota-waits', 'claude-accounts.rename', 'claude-accounts.retry-status', 'claude-accounts.set-auto-resume', 'claude-accounts.snapshot',
     ]);
+    // 没有会话在等额度：列表为空，单个会话返回 null；开关写入后读回一致。
+    assert.deepEqual(await run.handlers.get('claude-accounts.quota-waits')!({}), { waits: [] });
+    assert.deepEqual(await run.handlers.get('claude-accounts.quota-wait-status')!({ agentId: 'a1' }), { wait: null });
+    assert.deepEqual(await run.handlers.get('claude-accounts.set-auto-resume')!({ agentId: 'a1', enabled: true }), { enabled: true });
     const snapshot = await run.handlers.get('claude-accounts.snapshot')!({});
     assert.equal(snapshot.enabled, true);
     assert.deepEqual(snapshot.accounts.map((a: { providerId: string }) => a.providerId), ['claude', 'claude-2']);

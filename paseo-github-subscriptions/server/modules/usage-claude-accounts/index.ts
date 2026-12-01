@@ -106,6 +106,8 @@ export const claudeAccountsModule: Module<ClaudeAccountsSection> = {
       const fallbackRetryAt = parsedResetAt !== null && parsedResetAt + 30_000 > now ? parsedResetAt + 30_000 : null;
       return { retryAt: fallbackRetryAt, enabled: service.isEnabled(agentId) };
     });
+    server.handle(rpc.quotaWaits, async () => ({ waits: service.waitStates() }));
+    server.handle(rpc.quotaWaitStatus, async ({ agentId }) => ({ wait: service.waitState(agentId) }));
     server.handle(rpc.quotaSetAutoResume, async ({ agentId, enabled }) => {
       service.setEnabled(agentId, enabled);
       return { enabled: service.isEnabled(agentId) };

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { parseQuotaResetAt, type QuotaWait } from "../../../shared/claude-accounts.ts";
 
 const exec = promisify(execFile);
 const GRACE_MS = 30_000;
@@ -10,6 +11,32 @@ const PROMPT = "额度已恢复。请先检查会话进度和当前工作状态�
 type Report = { fetchedAt?: string; sourceId?: string; report?: { status?: string; windows?: { id?: string; usedPct?: number | null; remainingPct?: number | null; resetsAt?: string | null }[] } };
 type Snapshot = { Id: string; Status: string; Archived: boolean; UpdatedAt: string; PendingPermissions?: unknown[] };
 type Job = { agentId: string; resetAt: number; updatedAt: string; phase: "pending" | "sending" };
+/** 已识别额度用尽、还没有排上继续任务的会话。hintResetAt 来自消息原文的“resets …”，只作倒计时参考，不触发发送。 */
+export type Detection = { agentId: string; detectedAt: number; hintResetAt: number | null };
+/** 补查最多 72 次、每次间隔 5 分钟；再留 10 分钟余量。超过后检测记录失效。 */
+const DETECTION_TTL_MS = 6 * 60 * 60 * 1000 + 10 * 60_000;
+/** 消息原文给出的重置时间只接受检测后 6 小时内的值，避免把已过的“resets 2am”算成次日。 */
+const HINT_HORIZON_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * 按会话推导额度等待状态，供输入框上方的标签和弹出层使用。返回 null 表示不显示标签。
+ * - 有待发送任务：重置前显示倒计时；到期后自动继续开着显示“正在继续”，关着视为额度已恢复，不再显示。
+ * - 正在发送：显示“正在继续”，发送完成后任务删除。
+ * - 只有检测记录：有原文重置时间且未到时显示倒计时，否则显示“等待确认额度恢复”。
+ */
+export function deriveQuotaWait(input: { agentId: string; job: Job | undefined; detection: Detection | undefined; autoResume: boolean; now: number }): QuotaWait | null {
+  const { agentId, job, detection, autoResume, now } = input;
+  if (job) {
+    if (job.phase === "sending") return { agentId, phase: "resuming", retryAt: null, autoResume };
+    const retryAt = job.resetAt + GRACE_MS;
+    if (now < retryAt) return { agentId, phase: "waiting", retryAt, autoResume };
+    return autoResume ? { agentId, phase: "resuming", retryAt, autoResume } : null;
+  }
+  if (!detection || now - detection.detectedAt > DETECTION_TTL_MS) return null;
+  const hinted = detection.hintResetAt === null ? null : detection.hintResetAt + GRACE_MS;
+  if (hinted !== null && now < hinted) return { agentId, phase: "waiting", retryAt: hinted, autoResume };
+  return { agentId, phase: "checking", retryAt: null, autoResume };
+}
 // "claude" is Paseo's bundled source (default login); "claude-accounts" is this module's default source ID.
 export const DEFAULT_CLAUDE_SOURCES: ReadonlySet<string> = new Set(["claude", "claude-accounts"]);
 
@@ -70,6 +97,7 @@ export class ResumeService {
     this.path = join(this.directory, "jobs.json");
     this.enabledPath = join(this.directory, "enabled-agents.json");
     this.disabledPath = join(this.directory, "disabled-agents.json");
+    this.detectionsPath = join(this.directory, "detections.json");
   }
   private jobs = new Map<string, Job>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -83,6 +111,13 @@ export class ResumeService {
   // Sessions the user opted out of. Only matters when the global default is on.
   private readonly disabledPath: string;
   private enabled = new Set<string>();
+  // Quota stops seen but not yet scheduled, so the composer pill does not depend on the message text.
+  private readonly detectionsPath: string;
+  private detections = new Map<string, Detection>();
+  /** 检测记录文件损坏时只在内存里记，不覆盖原文件。 */
+  private detectionsWritable = true;
+  /** 正在检查的次数，按会话计。重启后清理旧检测记录时跳过正在检查的会话。 */
+  private considering = new Map<string, number>();
   private disabled = new Set<string>();
   private stopped = false;
 
@@ -111,6 +146,20 @@ export class ResumeService {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("无法读取已关闭自动继续的会话：", String(error));
     }
+    try {
+      const saved = JSON.parse(readFileSync(this.detectionsPath, "utf8"));
+      if (!Array.isArray(saved)) throw new Error("invalid detections file");
+      for (const entry of saved) {
+        if (typeof entry?.agentId !== "string" || typeof entry.detectedAt !== "number" || !(entry.hintResetAt === null || typeof entry.hintResetAt === "number")) continue;
+        if (Date.now() - entry.detectedAt > DETECTION_TTL_MS) continue;
+        this.detections.set(entry.agentId, { agentId: entry.agentId, detectedAt: entry.detectedAt, hintResetAt: entry.hintResetAt });
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.detectionsWritable = false;
+        console.error("额度检测记录文件已损坏，保留原文件，本次只在内存中记录：", String(error));
+      }
+    }
     this.timer = setInterval(() => void this.tick(), 30_000);
     this.timer.unref?.();
     await Promise.all([this.tick(), this.scanExisting()]);
@@ -119,6 +168,15 @@ export class ResumeService {
   retryAt(agentId: string): number | null {
     const job = this.jobs.get(agentId);
     return job?.phase === "pending" ? job.resetAt + GRACE_MS : null;
+  }
+  /** 按会话的额度等待状态；null 表示不在等额度。 */
+  waitState(agentId: string, now = Date.now()): QuotaWait | null {
+    return deriveQuotaWait({ agentId, job: this.jobs.get(agentId), detection: this.detections.get(agentId), autoResume: this.isEnabled(agentId), now });
+  }
+  /** 所有在等额度的会话。 */
+  waitStates(now = Date.now()): QuotaWait[] {
+    const ids = new Set([...this.jobs.keys(), ...this.detections.keys()]);
+    return [...ids].map(id => this.waitState(id, now)).filter((wait): wait is QuotaWait => wait !== null);
   }
   /** An explicit choice wins; otherwise the global default applies. */
   isEnabled(agentId: string): boolean {
@@ -132,6 +190,22 @@ export class ResumeService {
   }
   private save() {
     this.write(this.path, [...this.jobs.values()]);
+  }
+  private saveDetections() {
+    if (!this.detectionsWritable || this.stopped) return;
+    try { this.write(this.detectionsPath, [...this.detections.values()]); }
+    catch (error) { console.warn("无法保存额度检测记录：", String(error)); }
+  }
+  private recordDetection(agentId: string, text: string, detectedAt: number) {
+    const parsed = parseQuotaResetAt(text, detectedAt);
+    const hintResetAt = parsed !== null && parsed - detectedAt <= HINT_HORIZON_MS ? parsed : null;
+    const existing = this.detections.get(agentId);
+    if (existing && (existing.hintResetAt !== null || hintResetAt === null)) return;
+    this.detections.set(agentId, { agentId, detectedAt: existing?.detectedAt ?? detectedAt, hintResetAt });
+    this.saveDetections();
+  }
+  private clearDetection(agentId: string) {
+    if (this.detections.delete(agentId)) this.saveDetections();
   }
   // The job stays while disabled: it keeps the card visible, and re-enabling needs no new scan.
   setEnabled(agentId: string, enabled: boolean) {
@@ -149,6 +223,7 @@ export class ResumeService {
     this.checks.delete(agentId);
     this.generations.set(agentId, (this.generations.get(agentId) ?? 0) + 1);
     if (this.jobs.delete(agentId)) { this.save(); console.info("已取消待恢复任务：", agentId); }
+    this.clearDetection(agentId);
   }
   async forget(agentId: string) {
     await this.cancel(agentId);
@@ -159,6 +234,20 @@ export class ResumeService {
     if (this.jobs.has(agentId)) return;
     if (!isQuotaError(text)) return;
     const generation = this.generations.get(agentId) ?? 0;
+    this.recordDetection(agentId, text, detectedAt);
+    this.considering.set(agentId, (this.considering.get(agentId) ?? 0) + 1);
+    try {
+      await this.schedule(agentId, text, attempts, detectedAt, generation);
+    } finally {
+      const left = (this.considering.get(agentId) ?? 1) - 1;
+      if (left > 0) this.considering.set(agentId, left); else this.considering.delete(agentId);
+      // 既没排上任务也不再补查：不在等额度（会话已继续、已迁移或补查次数用完）。
+      // 轮次已变时 cancel 已清掉旧记录，新记录归新一轮的检查处理。
+      const current = generation === (this.generations.get(agentId) ?? 0);
+      if (current && left === 0 && !this.jobs.has(agentId) && !this.checks.has(agentId)) this.clearDetection(agentId);
+    }
+  }
+  private async schedule(agentId: string, text: string, attempts: number, detectedAt: number, generation: number) {
     try {
       const reports = JSON.parse(await cli(["usage", "--agent", agentId, "--json"])) as Report[];
       const resetAt = findReset(reports, Date.now(), this.sources)
@@ -195,6 +284,10 @@ export class ResumeService {
           const tail = await cli(["logs", agent.id, "--tail", "1"]);
           await this.consider(agent.id, tail);
         } catch (error) { console.warn("无法检查已有会话：", agent.id, String(error)); }
+      }
+      // 重启前留下、重启后已不在等额度的检测记录（会话已在运行或已过期）不再显示。
+      for (const id of [...this.detections.keys()]) {
+        if (!this.jobs.has(id) && !this.checks.has(id) && !this.considering.has(id)) this.clearDetection(id);
       }
     } catch (error) { console.warn("无法检查已有 Claude 会话：", String(error)); }
   }
@@ -235,6 +328,6 @@ export class ResumeService {
       if (job.phase === "sending") console.error("发送结果未知，已停止自动重试：", job.agentId, String(error));
       else { console.warn("暂时无法检查会话，将稍后重试：", job.agentId, String(error)); return; }
     }
-    if (this.jobs.get(job.agentId) === job) { this.jobs.delete(job.agentId); this.save(); }
+    if (this.jobs.get(job.agentId) === job) { this.jobs.delete(job.agentId); this.save(); this.clearDetection(job.agentId); }
   }
 }

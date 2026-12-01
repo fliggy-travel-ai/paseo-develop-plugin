@@ -78,6 +78,9 @@ export function createPreview(options: PreviewOptions) {
     addAgentPanel: (entry: Parameters<Registry['addAgentPanel']>[0]) => registry.addAgentPanel(entry),
     addCommandCenterItem: (entry: Parameters<Registry['addCommandCenterItem']>[0]) => registry.addCommandCenterItem(entry),
     addComposerPill: (entry: PillEntry) => registry.addPill(entry),
+    // 预览不渲染聊天消息，消息改写和卡片渲染只登记、不生效。
+    addTimelineTransformer: () => () => {},
+    addTimelineRenderer: () => () => {},
   } as unknown as PluginClientContext;
 
   let cleanup: (() => void | Promise<void>) | null = contribute(client);

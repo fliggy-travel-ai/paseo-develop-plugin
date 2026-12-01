@@ -31,6 +31,16 @@ if (params.get('membership') === 'off') {
   quotaModule.enabled = false;
   quotaModule.state = 'off';
 }
+// ?quota=on|off|checking：主会话在等额度（自动继续开、关、重置时间未确认），输入框上方显示额度标签。
+const quota = params.get('quota');
+if (quota) {
+  handle.daemon.quotaWaits = [{
+    agentId: 'agent-main',
+    phase: quota === 'checking' ? 'checking' : 'waiting',
+    retryAt: quota === 'checking' ? null : Date.now() + (2 * 60 + 5) * 60_000,
+    autoResume: quota !== 'off',
+  }];
+}
 handle.consoleLog = consoleLog;
 window.__ghsub = {
   options,
