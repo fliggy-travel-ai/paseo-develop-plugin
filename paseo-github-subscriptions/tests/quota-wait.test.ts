@@ -35,6 +35,7 @@ test('deriveQuotaWait：任务、发送中、检测记录和过期的组合', ()
 async function withCli(run: (ctx: {
   dir: string; state: string; clock: { now: number };
   usage(reply: unknown): void; snapshot(status: string): void; listed(agents: unknown[]): void; sent(): number;
+  logs(items: unknown[], plain: string): void;
 }) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), 'quota-wait-'));
   const oldHome = process.env.PASEO_HOME, oldCli = process.env.PASEO_CLI, oldNow = Date.now;
@@ -46,13 +47,20 @@ async function withCli(run: (ctx: {
   put('usage.json', exhausted(99));
   put('ls.json', []);
   put('logs.txt', TEXT_WITH_RESET);
+  put('logs.json', { items: [{ type: 'assistant_message', text: TEXT_WITH_RESET }] });
   put('snapshot.json', { Id: 'a1', Status: 'idle', Archived: false, UpdatedAt: new Date(now).toISOString(), PendingPermissions: [] });
   writeFileSync(join(dir, 'paseo'), `#!/usr/bin/env node
 const fs=require('fs'),p=require('path'),d=process.env.PASEO_HOME,c=process.argv[2],r=n=>fs.readFileSync(p.join(d,n),'utf8');
 if(c==='usage')console.log(r('usage.json'));
 else if(c==='inspect'){const s=JSON.parse(r('snapshot.json'));s.Id=process.argv[3];console.log(JSON.stringify(s));}
 else if(c==='ls')console.log(r('ls.json'));
-else if(c==='logs')console.log(r('logs.txt'));
+else if(c==='logs'){
+  if(process.argv.includes('--json')){
+    const tail = Number(process.argv[process.argv.indexOf('--tail')+1]);
+    const {items} = JSON.parse(r('logs.json'));
+    console.log(JSON.stringify({items:items.slice(-tail)}));
+  }else console.log(r('logs.txt'));
+}
 else if(c==='send'){fs.appendFileSync(p.join(d,'sent'),'x');console.log('{}');}
 else process.exit(1);`, { mode: 0o755 });
   try {
@@ -63,6 +71,7 @@ else process.exit(1);`, { mode: 0o755 });
       usage: reply => put('usage.json', reply),
       snapshot: status => put('snapshot.json', { Id: 'a1', Status: status, Archived: false, UpdatedAt: new Date(now).toISOString(), PendingPermissions: [] }),
       listed: agents => put('ls.json', agents),
+      logs: (items, plain) => { put('logs.json', { items }); put('logs.txt', plain); },
       sent: () => existsSync(join(dir, 'sent')) ? readFileSync(join(dir, 'sent'), 'utf8').length : 0,
     });
   } finally {
@@ -182,6 +191,39 @@ test('重启：仍在等额度的会话保留原检测时间；已不在等额�
     const saved = JSON.parse(readFileSync(join(state, 'detections.json'), 'utf8'));
     assert.deepEqual(saved.map((entry: { agentId: string }) => entry.agentId), ['a1']);
     assert.equal(saved[0].detectedAt, now);
+  });
+});
+
+test('启动扫描只看最后一条消息，较早的额度和工具条目中的引文都不触发等待', async () => {
+  await withCli(async ({ dir, listed, logs }) => {
+    listed([{ id: 'a1', provider: 'claude', status: 'idle' }]);
+    logs([
+      { type: 'assistant_message', text: TEXT_WITH_RESET },
+      { type: 'notification', message: '本轮工作已处理' },
+      { type: 'tool_call', detail: { output: TEXT_WITH_RESET } },
+    ], TEXT_WITH_RESET);
+    const service = new ResumeService({ directory: join(dir, 'scan-quota') });
+    try {
+      await service.start();
+      assert.equal(service.waitState('a1'), null);
+      assert.equal(existsSync(join(dir, 'scan-quota', 'detections.json')), false);
+    } finally { service.stop(); }
+  });
+});
+
+test('启动扫描识别最后一条出错消息，忽略其后的工具条目', async () => {
+  await withCli(async ({ listed, logs }) => {
+    listed([{ id: 'a1', provider: 'claude', status: 'idle' }]);
+    logs([
+      { type: 'assistant_message', text: '正在处理' },
+      { type: 'error', message: TEXT_WITH_RESET },
+      ...Array.from({ length: 100 }, () => ({ type: 'tool_call', detail: { output: '夹具工具输出' } })),
+    ], '夹具工具输出');
+    const service = new ResumeService();
+    try {
+      await service.start();
+      assert.equal(service.waitState('a1')?.phase, 'estimated');
+    } finally { service.stop(); }
   });
 });
 

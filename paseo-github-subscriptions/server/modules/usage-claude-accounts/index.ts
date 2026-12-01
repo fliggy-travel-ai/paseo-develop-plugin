@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { PaseoAgentTimelineHandle, PaseoAgentTimelineRefetchOptions } from '@getpaseo/client';
 import * as rpc from '../../../shared/claude-accounts.ts';
 import { claudeMembershipList, claudeMembershipSet, MembershipEmailSchema, type MembershipAccount } from '../../../shared/claude-membership.ts';
 import { continuityInput } from '../../../shared/continuity-input.ts';
@@ -18,13 +19,40 @@ import { readLabels, setLabel } from './labels-file.ts';
 import { migrateLegacyClaudeQuota } from './migrate.ts';
 import { bundledClaudeUsageInstalled, discoverAccounts, isClaudeProvider } from './providers.ts';
 import { QuotaLabelService } from './quota-labels.ts';
-import { canResumeAgent, cli, isQuotaError, ResumeService } from './resume.ts';
+import { canResumeAgent, cli, ResumeService, timelineMessageText } from './resume.ts';
 
 const ICON = 'server/vendor/paseo-0.15.0/claude-usage-source/icon.svg';
 
 const emptySnapshot = (error: string): rpc.ClaudeAccountsSnapshot => ({
   enabled: false, accounts: [], quotaName: { enabled: false, lowestRemainingPct: null, autoResumeDefault: false, hiddenBuiltinSources: [] }, error,
 });
+
+async function lastTurnMessage(timeline: PaseoAgentTimelineHandle, turnId: string | null, startedAt: number | null): Promise<string> {
+  let cursor: PaseoAgentTimelineRefetchOptions['cursor'];
+  for (;;) {
+    const page = await timeline.refetch({ direction: cursor ? 'before' : 'tail', cursor, limit: 100 });
+    if (page.error || page.staleCursor) throw new Error('无法读取连续的轮次时间线');
+    let reachedStart = false;
+    for (let i = page.entries.length - 1; i >= 0; i--) {
+      const entry = page.entries[i]!;
+      if (startedAt !== null) {
+        const timestamp = Date.parse(entry.timestamp);
+        if (!Number.isFinite(timestamp)) continue;
+        if (timestamp < startedAt) { reachedStart = true; continue; }
+      }
+      const text = timelineMessageText(entry.item);
+      if (text === null) continue;
+      if (turnId !== null && entry.turnId != null && entry.turnId !== turnId) {
+        // 重载后只能看最后一条消息。它若明确属于其他轮次，就停止检查。
+        if (startedAt === null) return '';
+        continue;
+      }
+      return text;
+    }
+    if (reachedStart || !page.hasOlder || !page.startCursor) return '';
+    cursor = page.startCursor;
+  }
+}
 
 /**
  * Claude 账号额度：额度来源、额度耗尽后自动继续、登录续期、Provider 显示名称加额度、账号显示标签、
@@ -119,23 +147,15 @@ export const claudeAccountsModule: Module<ClaudeAccountsSection> = {
     const removeEnd = server.on?.('agent.turn_ended', async (event, { paseo }) => {
       if (!isClaudeProvider(event.agent.provider)) return;
       try {
-        await service.turnEnded(event.agent.id, event.turnId, async () => {
+        await service.turnEnded(event.agent.id, event.turnId, async startedAt => {
           if (event.outcome.kind === 'canceled') return '';
-          const error = event.outcome.kind === 'failed' ? event.outcome.error.message : '';
-          if (isQuotaError(error) && rpc.parseQuotaResetAt(error) !== null) return error;
-          let messages = '';
+          if (event.outcome.kind === 'failed') return event.outcome.error.message;
           try {
-            const page = await paseo.agents.ref(event.agent.id).timeline.refetch({ direction: 'tail', limit: 100 });
-            for (const { item, turnId } of page.entries) {
-              if (event.turnId !== null && turnId != null && turnId !== event.turnId) continue;
-              if (item.type === 'user_message') messages = '';
-              else if (item.type === 'assistant_message') messages += item.text + '\n';
-              else if (item.type === 'error' || item.type === 'notification') messages += item.message + '\n';
-            }
+            return await lastTurnMessage(paseo.agents.ref(event.agent.id).timeline, event.turnId, startedAt);
           } catch {
-            console.warn('无法读取 Claude 轮次时间线，使用轮次结果检查额度。');
+            console.warn('无法读取 Claude 轮次时间线，未确认额度用尽。');
+            return '';
           }
-          return messages + error;
         });
       } catch (error) { console.warn('无法检查 Claude 会话：', String(error)); }
     });

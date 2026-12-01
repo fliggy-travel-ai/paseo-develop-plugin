@@ -45,6 +45,13 @@ export function isQuotaError(text: string): boolean {
   return /(?:you(?:'|’)ve hit your (?:(?:session|usage|5.hour) )?limit|(?:session|5.hour|usage) (?:limit|quota) (?:reached|exceeded)|usage_limit_reached)/i.test(text);
 }
 
+type TimelineItem = { type: string; text?: string; message?: string };
+export function timelineMessageText(item: TimelineItem): string | null {
+  if (item.type === "assistant_message") return item.text ?? "";
+  if (item.type === "error" || item.type === "notification") return item.message ?? "";
+  return null;
+}
+
 export function findReset(reports: Report[], now: number, sources: ReadonlySet<string> = DEFAULT_CLAUDE_SOURCES): number | null {
   const matches = reports.filter(r => sources.has(r.sourceId ?? "") && r.report?.status === "available");
   if (matches.length !== 1) return null;
@@ -71,6 +78,19 @@ function cliPath(): string {
 export async function cli(args: string[]): Promise<string> {
   const { stdout } = await exec(cliPath(), args, { timeout: 25_000, maxBuffer: 4 * 1024 * 1024, env: process.env });
   return stdout;
+}
+
+async function lastLoggedMessage(agentId: string): Promise<string> {
+  // --tail 计算所有条目。若末尾连续出现工具等条目，扩大范围以找到最后一条消息。
+  for (let limit = 100; ; limit *= 2) {
+    const { items } = JSON.parse(await cli(["logs", agentId, "--tail", String(limit), "--json"])) as { items: TimelineItem[] };
+    if (!Array.isArray(items)) throw new Error("会话日志格式无效");
+    for (let i = items.length - 1; i >= 0; i--) {
+      const text = timelineMessageText(items[i]!);
+      if (text !== null) return text;
+    }
+    if (items.length < limit) return "";
+  }
 }
 
 export const MIGRATION_SUCCESSOR_LABEL = "dsh.migration-successor";
@@ -105,7 +125,7 @@ export class ResumeService {
   private processing = new Set<string>();
   private checks = new Map<string, { at: number; text: string; generation: number; attempts: number; detectedAt: number }>();
   private generations = new Map<string, number>();
-  private runningTurns = new Map<string, string | null>();
+  private runningTurns = new Map<string, { id: string | null; startedAt: number }>();
   private readonly directory: string;
   private readonly path: string;
   // 单独保存用户选择。任务结束后，用户选择仍有效。
@@ -268,21 +288,21 @@ export class ResumeService {
   }
   turnStarted(agentId: string, turnId: string | null) {
     if (this.stopped) return;
-    this.runningTurns.set(agentId, turnId);
+    this.runningTurns.set(agentId, { id: turnId, startedAt: Date.now() });
     this.invalidateCheck(agentId);
     if (!this.jobs.has(agentId)) this.clearDetection(agentId);
   }
-  async turnEnded(agentId: string, turnId: string | null, readText: () => Promise<string>) {
+  async turnEnded(agentId: string, turnId: string | null, readText: (startedAt: number | null) => Promise<string>) {
     if (this.stopped) return;
-    const tracked = this.runningTurns.has(agentId);
-    if (tracked && this.runningTurns.get(agentId) !== turnId) return;
+    const turn = this.runningTurns.get(agentId);
+    if (turn && turn.id !== turnId) return;
     const generation = this.generation(agentId);
     const endedAt = Date.now();
     try {
-      const text = await readText();
+      const text = await readText(turn?.startedAt ?? null);
       if (this.stopped || this.generation(agentId) !== generation) return;
       // 重载后可能只收到轮次结束。没有本轮开始标记时，旧任务仍用原快照做发送前核对。
-      if (!tracked) { await this.consider(agentId, text); return; }
+      if (!turn) { await this.consider(agentId, text); return; }
       const job = this.jobs.get(agentId);
       if (job?.phase === "pending" && endedAt < job.resetAt && isQuotaError(text)) {
         const snap = JSON.parse(await cli(["inspect", agentId, "--json"])) as Snapshot;
@@ -388,7 +408,7 @@ export class ResumeService {
         try {
           const snapshot = JSON.parse(await cli(["inspect", agent.id, "--json"])) as Snapshot;
           if (!snapshot.UpdatedAt || Date.now() - Date.parse(snapshot.UpdatedAt) > 5 * 60 * 60 * 1000) continue;
-          const tail = await cli(["logs", agent.id, "--tail", "1"]);
+          const tail = await lastLoggedMessage(agent.id);
           if (this.generation(agent.id) === generation) await this.consider(agent.id, tail);
         } catch (error) {
           unchecked.add(agent.id);
