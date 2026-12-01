@@ -58,24 +58,24 @@ export const quotaGateModule: Module<QuotaGateConfig> = {
       return snapshot();
     });
     return server.addHook('agent.create.before', async ({ request }) => {
-      const { provider } = request.config;
+      const { provider, model } = request.config;
       if (gateExcluded(current.excludeProviders, provider)) return request;
       const deadline = AbortSignal.timeout(15_000);
       const floor = current.minRemainingPct;
       const checked = await within(services.daemon.ready().then(async ({ client }) => {
         if (deadline.aborted) return;
         const reader = localQuotaReader(client, services.home, deadline);
-        return { reader, quota: await reader.read(provider, request.env) };
+        return { reader, quota: await reader.read(provider, request.env, model) };
       }), deadline).catch(() => undefined);
       const problems = quotaProblems(checked?.quota);
       if (checked && problems.length > 0) {
-        const alts = await within(checked.reader.alternatives(provider, floor), deadline).catch(() => null);
+        const alts = await within(checked.reader.alternatives(provider, floor, model), deadline).catch(() => null);
         throw new Error(`新建会话额度检查拒绝 ${provider}：${problems.join('；')}。${formatAlternatives(alts)}`);
       }
       const warnings = quotaWarnings(checked?.quota, floor);
       if (checked && warnings.length > 0) {
         // 低于阈值的账号常在派发后几十分钟内用尽；本机还有达标账号时拒绝，让主会话改派，没有时才放行。
-        const alts = await within(checked.reader.alternatives(provider, floor), deadline).catch(() => null);
+        const alts = await within(checked.reader.alternatives(provider, floor, model), deadline).catch(() => null);
         if (alts !== null && alts.passing.length > 0) {
           throw new Error(`新建会话额度检查拒绝 ${provider}：额度低于 ${floor}%（${warnings.join('；')}）。${formatAlternatives(alts)}`);
         }

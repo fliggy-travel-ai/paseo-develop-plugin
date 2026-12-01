@@ -4,7 +4,7 @@ import { readJsonStrict } from '../../core/provider-config.ts';
 import type { DaemonConnection } from '../../core/daemon.ts';
 import { accountMap } from '../usage-claude-accounts/account-map.ts';
 import { ContinuousUsage } from '../usage-claude-accounts/continuous-usage.ts';
-import { allocationHint, quotaUnknown, quotaUsable, type AccountQuota } from './rules.ts';
+import { allocationHint, antigravityQuotaSummary, quotaUnknown, quotaUsable, type AccountQuota } from './rules.ts';
 import { proxyAccount, proxyQuotaUrl, readProxyQuotas } from './proxy.ts';
 
 export type QuotaReportClient = Pick<DaemonConnection['client'], 'listUsageReports' | 'getProvidersSnapshot'>;
@@ -79,7 +79,14 @@ export function hasPayableCredit(resolvedKind: string, report: Extract<UsageRepo
   );
 }
 
-export function quotaFromReports(reports: readonly UsageReportEntry[], provider: string, kind: string, claudeKey: string | undefined, now: number): AccountQuota | undefined {
+export function quotaFromReports(
+  reports: readonly UsageReportEntry[],
+  provider: string,
+  kind: string,
+  claudeKey: string | undefined,
+  now: number,
+  model?: string,
+): AccountQuota | undefined {
   const best = matchUsageReport(reports, provider, kind, claudeKey);
   if (!best) return;
   const report = best.report;
@@ -98,6 +105,10 @@ export function quotaFromReports(reports: readonly UsageReportEntry[], provider:
     return remainingPct === undefined ? [] : [{ id: window.id, label: window.shortLabel ?? window.label, remainingPct }];
   });
   const payableCredit = hasPayableCredit(resolvedKind, report);
+  if (resolvedKind === 'antigravity') {
+    const summary = antigravityQuotaSummary(windows, payableCredit, model);
+    return { kind: resolvedKind, windows: summary.windows, payableCredit, allocationHint: summary.allocationHint };
+  }
   return { kind: resolvedKind, windows, payableCredit, allocationHint: allocationHint(windows, resolvedKind === 'cursor', payableCredit) };
 }
 
@@ -109,7 +120,7 @@ export function localQuotaReader(client: QuotaReportClient, paseoHome: string, s
   let claudeAccounts: ReturnType<typeof accountMap> | undefined;
   let claudeUsage: ContinuousUsage | undefined;
 
-  async function read(provider: string, overrides?: Record<string, string>) {
+  async function read(provider: string, overrides?: Record<string, string>, model?: string) {
     const route = providerRoute(provider, providers);
     const url = proxyQuotaUrl(route.kind, { ...route.env, ...overrides }, home);
     if (url) {
@@ -132,17 +143,21 @@ export function localQuotaReader(client: QuotaReportClient, paseoHome: string, s
       }
     }
     const claudeKey = route.kind === 'claude' ? (await claudeAccounts)?.get(provider) : undefined;
-    return quotaFromReports(reports, provider, route.kind, claudeKey, Date.now());
+    return quotaFromReports(reports, provider, route.kind, claudeKey, Date.now(), model);
   }
 
-  async function alternatives(provider: string, floor: number): Promise<{ passing: string[]; unknown: string[] }> {
+  async function alternatives(provider: string, floor: number, model?: string): Promise<{ passing: string[]; unknown: string[] }> {
+    const targetKind = providerRoute(provider, providers).kind;
     const { entries, compactSnapshot } = await client.getProvidersSnapshot();
     const others = (compactSnapshot?.entries ?? entries).filter(entry =>
       entry.enabled && entry.status !== 'unavailable' && entry.status !== 'error' && entry.provider !== provider);
     const passing: string[] = [];
     const unknown: string[] = [];
     await Promise.all(others.map(async entry => {
-      const quota = await read(entry.provider).catch(() => undefined);
+      const candidateModel = targetKind === 'antigravity' && providerRoute(entry.provider, providers).kind === 'antigravity'
+        ? model
+        : undefined;
+      const quota = await read(entry.provider, undefined, candidateModel).catch(() => undefined);
       if (quotaUsable(quota, floor)) passing.push(entry.provider);
       else if (quotaUnknown(quota)) unknown.push(entry.provider);
     }));

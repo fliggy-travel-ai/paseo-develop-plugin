@@ -302,3 +302,89 @@ test('snapshot 列出本机 Provider，configure 写回 machine.json 并让钩�
   }
   assert.equal(reportCalls, 1);
 });
+
+test('Antigravity 按请求模型的模型族分别判定额度，并正确处理单族耗尽与双族耗尽', async context => {
+  const now = Date.parse('2026-12-01T05:00:00Z');
+  const agyWindow = (id: string, shortLabel: string, remainingPct: number) => ({ id, label: shortLabel, shortLabel, remainingPct });
+
+  // 场景 1（复现用户截图）：Gemini 仍有额度，Claude & GPT wk=0%
+  const geminiOnlyReports = [
+    usage('antigravity-multi', 'antigravity-2', available(
+      agyWindow('gemini-weekly', 'Gemini wk', 15) as never,
+      agyWindow('gemini-5h', 'Gemini 5h', 99) as never,
+      agyWindow('3p-weekly', 'Claude and GPT wk', 0) as never,
+    )),
+    usage('antigravity-multi', 'antigravity', available(
+      agyWindow('gemini-weekly', 'Gemini wk', 86) as never,
+      agyWindow('gemini-5h', 'Gemini 5h', 91) as never,
+      agyWindow('3p-weekly', 'Claude and GPT wk', 100) as never,
+    )),
+  ];
+  assert.equal(quotaUsable(quotaFromReports(geminiOnlyReports, 'antigravity-2', 'antigravity', undefined, now, 'gemini-pro-orchestrator-neon'), 1), true);
+  assert.equal(quotaUsable(quotaFromReports(geminiOnlyReports, 'antigravity-2', 'antigravity', undefined, now, 'gemini-4-neon'), 1), true);
+  assert.equal(quotaUsable(quotaFromReports(geminiOnlyReports, 'antigravity-2', 'antigravity', undefined, now), 1), true);
+  for (const model of ['claude-opus-5-5', 'gpt-oss-120b-medium']) {
+    const problems = quotaProblems(quotaFromReports(geminiOnlyReports, 'antigravity-2', 'antigravity', undefined, now, model));
+    assert.deepEqual(problems, ['额度已耗尽（allocationHint avoid）', 'Claude and GPT wk 窗口剩余 0%']);
+  }
+
+  // 场景 2：反向场景，Gemini wk=0%（即使 5h=99% 也算该族耗尽），但 3P 100%
+  const threePOnlyReports = [
+    usage('antigravity-multi', 'antigravity-2', available(
+      agyWindow('gemini-weekly', 'Gemini wk', 0) as never,
+      agyWindow('gemini-5h', 'Gemini 5h', 99) as never,
+      agyWindow('3p-weekly', 'Claude and GPT wk', 100) as never,
+    )),
+  ];
+  assert.deepEqual(
+    quotaProblems(quotaFromReports(threePOnlyReports, 'antigravity-2', 'antigravity', undefined, now, 'gemini-4-neon')),
+    ['额度已耗尽（allocationHint avoid）', 'Gemini wk 窗口剩余 0%'],
+  );
+  assert.equal(quotaUsable(quotaFromReports(threePOnlyReports, 'antigravity-2', 'antigravity', undefined, now, 'claude-sonnet-5-5'), 1), true);
+
+  // 场景 3：双族均耗尽（gemini-5h 仍 99% 但两族各自 weekly=0%），未指定模型时也应判 avoid
+  const bothExhaustedReports = [
+    usage('antigravity-multi', 'antigravity-2', available(
+      agyWindow('gemini-weekly', 'Gemini wk', 0) as never,
+      agyWindow('gemini-5h', 'Gemini 5h', 99) as never,
+      agyWindow('3p-weekly', 'Claude and GPT wk', 0) as never,
+    )),
+  ];
+  assert.equal(quotaFromReports(bothExhaustedReports, 'antigravity-2', 'antigravity', undefined, now)?.allocationHint, 'avoid');
+
+  // 场景 4：agent.create.before 钩子端到端
+  const base = mkdtempSync(join(tmpdir(), 'quota-gate-agy-'));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  writeFileSync(join(base, 'config.json'), JSON.stringify({
+    agents: { providers: { antigravity: {}, 'antigravity-2': { command: ['/usr/local/bin/agy-paseo', 'acp'] } } },
+  }));
+  let hook: ((input: { request: { config: { cwd: string; provider: string; model?: string } } }) => Promise<unknown>) | undefined;
+  const client = {
+    listUsageReports: async () => ({ reports: geminiOnlyReports }),
+    getProvidersSnapshot: async () => ({
+      entries: [
+        { provider: 'antigravity', enabled: true, status: 'available' },
+        { provider: 'antigravity-2', enabled: true, status: 'available' },
+      ],
+    }),
+  };
+  quotaGateModule.register({
+    id: 'providers.quotaGate',
+    server: {
+      addHook: (_name: string, handler: typeof hook) => { hook = handler; return () => {}; },
+      handle: () => () => {},
+    } as never,
+    instance: resolveInstance('main'),
+    machine: loadMachineConfig(join(base, 'machine.json'), {}),
+    services: { home: base, daemon: { ready: async () => ({ client }) } } as never,
+    config: quotaGateModule.config!.spec.fallback,
+    stateDirectory: base,
+    baseDirectory: base,
+    fail: () => {},
+  });
+  assert.ok(hook);
+  const reqOrchestrator = { config: { cwd: base, provider: 'antigravity-2', model: 'gemini-pro-orchestrator-neon' } };
+  assert.equal(await hook({ request: reqOrchestrator }), reqOrchestrator);
+  const reqClaude = { config: { cwd: base, provider: 'antigravity-2', model: 'claude-opus-5-5' } };
+  await assert.rejects(hook({ request: reqClaude }), /Claude and GPT wk 窗口剩余 0%.*本机额度可用账号：antigravity$/);
+});
