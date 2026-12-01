@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_KEEP_BACKUPS, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
+import { DEFAULT_KEEP_BACKUPS, RESUME_PROMPT, classifySendOutput, postActivationSteps, recheckBeforeReload, resumeInterruptedAgents, splitAfterReload, type ResumePort, type ResumeSend, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
 
 test('参数：角色和提交必填，目录按角色默认', () => {
   assert.deepEqual(parseDeployArgs(['--role', 'provider', '--ref', 'v1.2.0'], '/Users/me'), {
-    role: 'provider', changeRole: false, ref: 'v1.2.0', target: '/Users/me/.paseo/local-plugins/dev-automation-providers', reload: false, install: false, dryRun: false, host: null, paseo: 'paseo', keepBackups: DEFAULT_KEEP_BACKUPS,
+    role: 'provider', changeRole: false, ref: 'v1.2.0', target: '/Users/me/.paseo/local-plugins/dev-automation-providers', reload: false, install: false, dryRun: false, host: null, paseo: 'paseo', keepBackups: DEFAULT_KEEP_BACKUPS, resumeInterrupted: false,
   });
   const parsed = parseDeployArgs(['--role', 'main', '--ref', 'abc123', '--target', '/tmp/x', '--reload', '--host', 'h:1', '--paseo', '/bin/paseo', '--dry-run'], '/Users/me');
   assert.equal(parsed.target, '/tmp/x'); assert.equal(parsed.reload, true); assert.equal(parsed.host, 'h:1'); assert.equal(parsed.dryRun, true); assert.equal(parsed.paseo, '/bin/paseo');
@@ -188,4 +188,102 @@ test('清理旧备份：删除失败只记警告，不抛异常，且 N=0 时清
     assert.equal(existsSync(failDir), false);
     assert.equal(existsSync(target), true);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('参数：--resume-interrupted 要和 --reload 或 --dry-run 一起用', () => {
+  assert.equal(parseDeployArgs(['--role', 'provider', '--ref', 'x', '--reload', '--resume-interrupted'], '/h').resumeInterrupted, true);
+  assert.equal(parseDeployArgs(['--role', 'provider', '--ref', 'x', '--dry-run', '--resume-interrupted'], '/h').resumeInterrupted, true);
+  assert.throws(() => parseDeployArgs(['--role', 'provider', '--ref', 'x', '--resume-interrupted'], '/h'), /--reload/);
+});
+
+const row = (id: string, status: string, provider = 'cloud-session/default') => ({ id, name: `会话${id}`, provider, status });
+
+test('重载后的读回：不在运行的算被打断，仍在运行和读不到的分开', () => {
+  const recorded = [row('a', 'running'), row('b', 'running'), row('c', 'running'), row('d', 'running')];
+  const split = splitAfterReload(recorded, [row('a', 'idle'), row('b', 'error'), row('c', 'running'), row('x', 'idle')]);
+  assert.deepEqual(split.interrupted.map(agent => agent.id), ['a', 'b']);
+  assert.deepEqual(split.stillRunning.map(agent => agent.id), ['c']);
+  assert.deepEqual(split.missing.map(agent => agent.id), ['d']);
+});
+
+test('发送输出：Paseo 真实输出（空闲和运行中各一次，--behavior queue）算已发送', () => {
+  // 2026-12-01 在 Mac mini 上给临时会话真实发送所得，只替换了 ID。
+  const idle = { agentId: 'probe-1', status: 'queued', activeTurnBehavior: 'queue', message: 'The agent is idle, so your message starts a turn now.' };
+  const busy = { agentId: 'probe-1', status: 'queued', activeTurnBehavior: 'queue', message: 'Queued, not delivered yet. The agent is working and reads your message when its current turn ends.' };
+  assert.equal(classifySendOutput('probe-1', JSON.stringify(idle, null, 2)), 'sent');
+  assert.equal(classifySendOutput('probe-1', JSON.stringify(busy, null, 2)), 'sent');
+});
+
+test('发送输出：只有成功返回且会话 ID 一致才算已发送', () => {
+  assert.equal(classifySendOutput('a1', JSON.stringify({ agentId: 'a1', status: 'sent', message: 'ok' })), 'sent');
+  assert.equal(classifySendOutput('a1', JSON.stringify({ agentId: 'a1', status: 'queued' })), 'sent');
+  assert.equal(classifySendOutput('a1', JSON.stringify({ agentId: 'b2', status: 'sent' })), 'unknown');
+  assert.equal(classifySendOutput('a1', JSON.stringify({ agentId: 'a1', status: 'failed' })), 'unknown');
+  assert.equal(classifySendOutput('a1', 'not json'), 'unknown');
+  assert.equal(classifySendOutput('a1', null), 'unknown');
+});
+
+function fakePort(snapshots: ((sent: string[]) => ReturnType<typeof row>[])[], sendResult: (id: string) => ResumeSend | Error) {
+  const sent: string[] = []; const prompts: string[] = []; let reads = 0;
+  const port: ResumePort = {
+    listAgents: async () => snapshots[Math.min(reads++, snapshots.length - 1)]!(sent),
+    send: async (id, prompt) => { sent.push(id); prompts.push(prompt); const result = sendResult(id); if (result instanceof Error) throw result; return result; },
+    sleep: async () => {},
+  };
+  return { port, sent, prompts };
+}
+const timing = { settleMs: 4, confirmMs: 4, pollMs: 1 };
+
+test('重载后继续：被打断的各发一次，读回运行算已恢复', async () => {
+  const recorded = [row('a', 'running'), row('b', 'running')];
+  const { port, sent, prompts } = fakePort([
+    () => [row('a', 'idle'), row('b', 'error')],
+    done => [row('a', done.includes('a') ? 'running' : 'idle'), row('b', done.includes('b') ? 'running' : 'error')],
+  ], () => 'sent');
+  const results = await resumeInterruptedAgents(recorded, port, timing);
+  assert.deepEqual(results.map(result => [result.agent.id, result.outcome]), [['a', 'resumed'], ['b', 'resumed']]);
+  assert.deepEqual(sent, ['a', 'b']);
+  assert.deepEqual(prompts, [RESUME_PROMPT, RESUME_PROMPT]);
+  assert.equal(RESUME_PROMPT, '插件重载打断了上一轮，请从中断处继续。');
+});
+
+test('重载后继续：结果未知不重发，仍在运行和读不到的不发', async () => {
+  const recorded = [row('a', 'running'), row('b', 'running'), row('c', 'running'), row('d', 'running'), row('e', 'running')];
+  const { port, sent } = fakePort([() => [row('a', 'idle'), row('b', 'idle'), row('c', 'running'), row('e', 'idle')]],
+    id => id === 'a' ? 'unknown' : id === 'e' ? new Error('连接断开') : 'sent');
+  const results = await resumeInterruptedAgents(recorded, port, timing);
+  assert.deepEqual(results.map(result => [result.agent.id, result.outcome]), [
+    ['a', 'unknown'], ['b', 'sent-not-running'], ['c', 'still-running'], ['d', 'missing'], ['e', 'unknown'],
+  ]);
+  assert.deepEqual(sent, ['a', 'b', 'e']);
+});
+
+test('重载后继续：先等会话停下，等待期内停下的算被打断', async () => {
+  const recorded = [row('a', 'running')];
+  const { port, sent } = fakePort([
+    () => [row('a', 'running')],
+    () => [row('a', 'error')],
+    done => [row('a', done.length ? 'running' : 'error')],
+  ], () => 'sent');
+  const results = await resumeInterruptedAgents(recorded, port, timing);
+  assert.equal(results[0]!.outcome, 'resumed');
+  assert.deepEqual(sent, ['a']);
+  assert.deepEqual(await resumeInterruptedAgents([], port, timing), []);
+});
+
+test('重载前再读：自己结束本轮的不发，新开始运行的也记下', () => {
+  const hosted = ['cloud-session', 'antigravity-*'];
+  const initial = [row('a', 'running'), row('b', 'running')];
+  const { recorded, finished } = recheckBeforeReload(initial, [row('a', 'running'), row('b', 'idle'), row('c', 'running'), row('d', 'running', 'claude/opus')], hosted);
+  assert.deepEqual(recorded.map(agent => agent.id), ['a', 'c']);
+  assert.deepEqual(finished.map(agent => agent.id), ['b']);
+});
+
+test('加载后的步骤：有记下的会话时先继续会话，再照常验收定时任务模块', () => {
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: true, role: 'compat', tracked: 2 }), ['resume', 'check-schedules']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: true, role: 'main', tracked: 0 }), ['check-schedules']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: true, role: 'provider', tracked: 1 }), ['resume']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: false, role: 'compat', tracked: 1 }), ['resume']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: false, role: 'compat', tracked: 0 }), []);
+  assert.deepEqual(postActivationSteps({ activated: false, pluginRunning: true, role: 'compat', tracked: 1 }), []);
 });

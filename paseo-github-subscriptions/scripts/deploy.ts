@@ -2,12 +2,13 @@
  * 部署开发自动化插件的一个实例。
  *
  *   node --experimental-strip-types scripts/deploy.ts --role main|provider|compat --ref <标签或提交> \
- *     [--target <部署目录>] [--install] [--reload] [--host <守护进程>] [--paseo <paseo 命令路径>] [--keep-backups <数量>] [--change-role] [--dry-run]
+ *     [--target <部署目录>] [--install] [--reload] [--host <守护进程>] [--paseo <paseo 命令路径>] [--keep-backups <数量>] [--change-role] [--resume-interrupted] [--dry-run]
  *
  * 步骤：
  * 1. 从 `--ref` 用 git archive 导出 paseo-github-subscriptions 到临时目录；
  * 2. 写角色文件 shared/instance.ts 和 .deployment.json，安装运行依赖；
- * 3. 检查旧实例和新实例托管的 Provider 有没有运行中的轮次；要重载且有运行中轮次时停止，不替换目录；
+ * 3. 检查旧实例和新实例托管的 Provider 有没有运行中的轮次；要重载且有运行中轮次时停止，不替换目录。
+ *    加 `--resume-interrupted` 时不停止：记下这些会话，重载后给被打断的会话各发一次继续消息，读回并输出每个会话的结果；
  * 4. 旧目录改名为 `<目录>.prev-<时间>`，新目录放到位，并按修改时间从新到旧只保留最近 N 份旧备份（默认 3，可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 配置；删除失败只记警告）；
  * 5. `--install`：插件未安装时安装到这个目录；`--reload`：重载插件并检查状态。
  *
@@ -19,7 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDeployArgs, assertRoleChange, pluginIdFor, providersHostedBy, prunePreviousBackups, readRoleFile, roleFileContent, runningTurns, type AgentRow, type DeployOptions } from './deploy-lib.ts';
+import { parseDeployArgs, assertRoleChange, classifySendOutput, describeAgent, pluginIdFor, postActivationSteps, recheckBeforeReload, providersHostedBy, prunePreviousBackups, readRoleFile, resumeInterruptedAgents, roleFileContent, runningTurns, RESUME_OUTCOME_TEXT, type AgentRow, type DeployOptions, type ResumeResult } from './deploy-lib.ts';
 import { checkScheduleHost } from './check-schedule-workspaces.ts';
 
 const PLUGIN_DIRECTORY = 'paseo-github-subscriptions';
@@ -30,6 +31,35 @@ function run(command: string, args: string[], cwd?: string): string {
 
 function paseo(options: DeployOptions, args: string[]): string {
   return run(options.paseo, [...args, ...(options.host ? ['--host', options.host] : [])]);
+}
+
+function listAgents(options: DeployOptions): AgentRow[] {
+  return JSON.parse(paseo(options, ['agent', 'ls', '-g', '--background', '--json'])) as AgentRow[];
+}
+
+/** 重载后让被打断的会话继续。发送失败或输出读不懂时记为未知，不重发。日志不记消息内容。 */
+async function resumeAfterReload(options: DeployOptions, recorded: AgentRow[], pluginRunning: boolean): Promise<ResumeResult[]> {
+  if (!pluginRunning) return recorded.map(agent => ({ agent, outcome: 'skipped' as const }));
+  return resumeInterruptedAgents(recorded, {
+    listAgents: async () => listAgents(options),
+    send: async (agentId, prompt) => {
+      let stdout: string | null = null;
+      try { stdout = paseo(options, ['agent', 'send', agentId, '--prompt', prompt, '--behavior', 'queue', '--no-wait', '--json']); }
+      catch (error) { console.error(`给 ${agentId} 发送继续消息时出错：${(error as { stderr?: string }).stderr?.trim() || (error instanceof Error ? error.message.split('\n')[0] : String(error))}`); }
+      return classifySendOutput(agentId, stdout);
+    },
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  });
+}
+
+function reportResume(results: ResumeResult[]) {
+  if (!results.length) return;
+  console.log(`重载前在运行的 ${results.length} 个会话：`);
+  for (const { agent, outcome } of results) console.log(`- ${describeAgent(agent)}：${RESUME_OUTCOME_TEXT[outcome]}`);
+  if (results.some(result => !['resumed', 'still-running', 'finished-before-reload'].includes(result.outcome))) {
+    console.error('有会话没有确认恢复，请按上面的结果人工查看。');
+    if (!process.exitCode) process.exitCode = 3;
+  }
 }
 
 function installedRole(target: string) {
@@ -47,12 +77,25 @@ async function main() {
   const hosted = [...new Set([...(existsSync(options.target) ? providersHostedBy(previousRole) : []), ...providersHostedBy(options.role)])];
   console.log(`部署 ${pluginId}（角色 ${options.role}）：${options.ref} → ${commit.slice(0, 12)}，目录 ${options.target}`);
   console.log(`需要检查运行中轮次的 Provider：${hosted.length ? hosted.join('、') : '无'}`);
-  if (options.dryRun) { console.log('试运行：不导出、不替换、不重载。'); return; }
+  if (options.dryRun) {
+    if (options.resumeInterrupted && hosted.length) {
+      const busy = runningTurns(listAgents(options), hosted);
+      console.log(`重载后要发继续消息的候选会话（现在在运行）：${busy.length ? '' : '无'}`);
+      for (const agent of busy) console.log(`- ${describeAgent(agent)}`);
+    }
+    console.log('试运行：不导出、不替换、不重载、不发消息。');
+    return;
+  }
 
+  let recorded: AgentRow[] = [];
+  let finished: AgentRow[] = [];
   if (options.reload && hosted.length) {
-    const agents = JSON.parse(paseo(options, ['agent', 'ls', '-g', '--background', '--json'])) as AgentRow[];
-    const busy = runningTurns(agents, hosted);
-    if (busy.length) {
+    const busy = runningTurns(listAgents(options), hosted);
+    if (busy.length && options.resumeInterrupted) {
+      recorded = busy;
+      console.log(`记下 ${busy.length} 个正在运行的会话，重载后让被打断的会话继续：`);
+      for (const agent of busy) console.log(`- ${describeAgent(agent)}`);
+    } else if (busy.length) {
       for (const agent of busy) console.error(`运行中：${agent.name ?? agent.id}（${agent.provider}）`);
       console.error(`停止：上面 ${busy.length} 个会话正在执行，重载会让这一轮失败。等它们空闲后再部署。`);
       process.exitCode = 2;
@@ -100,18 +143,41 @@ async function main() {
       console.log(`${pluginId} 当前安装在 ${current.path}，不是本次部署目录。改装需要先 remove 再 install，请人工确认后执行。`);
       return;
     } else if (options.reload) {
-      paseo(options, ['plugin', 'reload', pluginId]);
+      if (options.resumeInterrupted && hosted.length) {
+        // 安装依赖要一段时间。重载前再读一次：这期间自己结束本轮的会话不发消息，新开始运行的会话也记下。
+        let current: AgentRow[] | null = null;
+        try { current = listAgents(options); }
+        catch (error) { console.warn(`警告：重载前再次读取会话失败，沿用第一次记下的会话：${error instanceof Error ? error.message.split('\n')[0] : String(error)}`); }
+        if (current) {
+          ({ recorded, finished } = recheckBeforeReload(recorded, current, hosted));
+          if (recorded.length || finished.length) console.log(`重载前再次读回：${recorded.length} 个会话仍在运行，${finished.length} 个已自己结束本轮。`);
+        }
+      }
+      try { paseo(options, ['plugin', 'reload', pluginId]); }
+      catch (error) {
+        if (recorded.length) {
+          console.error('重载命令出错。下面的会话可能已被打断，没有发继续消息，请人工查看：');
+          for (const agent of recorded) console.error(`- ${describeAgent(agent)}`);
+        }
+        throw error;
+      }
       activated = true;
     }
     const after = listed();
+    const pluginRunning = after?.status === 'running';
     console.log(`${pluginId} 状态：${after?.status ?? '未找到'}`);
-    if (after?.status !== 'running') process.exitCode = 1;
-    else if (activated && options.role !== 'provider') {
-      console.log('文件已部署并加载，开始验收定时任务工作区模块。');
-      await checkScheduleHost(options.host);
-      console.log('定时任务工作区模块已运行；其他机器需要分别部署并验收。');
+    if (!pluginRunning) process.exitCode = 1;
+    for (const step of postActivationSteps({ activated, pluginRunning, role: options.role, tracked: recorded.length + finished.length })) {
+      if (step === 'resume') {
+        const finishedResults = finished.map(agent => ({ agent, outcome: 'finished-before-reload' as const }));
+        reportResume([...finishedResults, ...await resumeAfterReload(options, recorded, pluginRunning)]);
+      } else {
+        console.log('文件已部署并加载，开始验收定时任务工作区模块。');
+        await checkScheduleHost(options.host);
+        console.log('定时任务工作区模块已运行；其他机器需要分别部署并验收。');
+      }
     }
-    else if (!activated) console.log('文件已部署但未重载，未核对新版本模块。');
+    if (pluginRunning && !activated) console.log('文件已部署但未重载，未核对新版本模块。');
   } else {
     console.log(`未重载。生效需要：${options.paseo} plugin reload ${pluginId}${options.host ? ` --host ${options.host}` : ''}`);
   }

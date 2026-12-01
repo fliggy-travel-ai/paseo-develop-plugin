@@ -2,6 +2,7 @@
 import { readdirSync, rmSync, statSync, type Dirent } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { MAIN_PLUGIN_ID, PROVIDER_PLUGIN_ID, type InstanceRole } from '../shared/instances.ts';
+import { runningTurns, type AgentRow } from '../server/running-turns.ts';
 
 export const DEFAULT_KEEP_BACKUPS = 3;
 
@@ -17,6 +18,8 @@ export interface DeployOptions {
   host: string | null;
   paseo: string;
   keepBackups: number;
+  /** 重载时不因运行中会话停止；重载后给被打断的会话各发一次继续消息。 */
+  resumeInterrupted: boolean;
 }
 
 export const pluginIdFor = (role: DeployRole) => role === 'provider' ? PROVIDER_PLUGIN_ID : MAIN_PLUGIN_ID;
@@ -33,7 +36,7 @@ export function parseDeployArgs(argv: readonly string[], home: string, env: Read
   const flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (['--reload', '--install', '--dry-run', '--change-role'].includes(arg)) flags.add(arg);
+    if (['--reload', '--install', '--dry-run', '--change-role', '--resume-interrupted'].includes(arg)) flags.add(arg);
     else if (['--role', '--ref', '--target', '--host', '--paseo', '--keep-backups'].includes(arg)) {
       const value = argv[++i];
       if (!value) throw new Error(`${arg} 缺少取值`);
@@ -51,13 +54,133 @@ export function parseDeployArgs(argv: readonly string[], home: string, env: Read
     : keepEnv !== undefined && keepEnv !== ''
       ? parseKeepBackups(keepEnv, 'PASEO_DEPLOY_KEEP_BACKUPS')
       : DEFAULT_KEEP_BACKUPS;
+  if (flags.has('--resume-interrupted') && !flags.has('--reload') && !flags.has('--dry-run')) throw new Error('--resume-interrupted 要和 --reload 一起使用（试运行时可只加 --dry-run）');
   return {
     role, ref, changeRole: flags.has('--change-role'),
     target: values.get('--target') ?? join(home, '.paseo', 'local-plugins', pluginIdFor(role)),
     reload: flags.has('--reload'), install: flags.has('--install'), dryRun: flags.has('--dry-run'),
     host: values.get('--host') ?? null, paseo: values.get('--paseo') ?? 'paseo',
-    keepBackups,
+    keepBackups, resumeInterrupted: flags.has('--resume-interrupted'),
   };
+}
+
+export const RESUME_PROMPT = '插件重载打断了上一轮，请从中断处继续。';
+
+/** 发送继续消息的结果：sent = 命令成功返回；unknown = 命令失败或输出读不懂，不能确认是否已送达。 */
+export type ResumeSend = 'sent' | 'unknown';
+
+/**
+ * 每个记下的会话的处理结果：
+ * - resumed：已发送，读回在运行；
+ * - sent-not-running：已发送，读回期间未见运行（可能很快结束，也可能没收到）；
+ * - unknown：发送结果未知，没有重发；
+ * - still-running：重载后仍在运行，没有被打断，不发送；
+ * - missing：重载后读不到这个会话，不发送；
+ * - skipped：插件没有运行，不发送，留给人工处理；
+ * - finished-before-reload：第一次记下时在运行，重载前再读时已自己结束本轮，不发送。
+ */
+export type ResumeOutcome = 'resumed' | 'sent-not-running' | 'unknown' | 'still-running' | 'missing' | 'skipped' | 'finished-before-reload';
+export interface ResumeResult { agent: AgentRow; outcome: ResumeOutcome }
+
+export const RESUME_OUTCOME_TEXT: Record<ResumeOutcome, string> = {
+  resumed: '已发送继续消息，读回已恢复运行',
+  'sent-not-running': '已发送继续消息，读回期间未见运行，请人工查看',
+  unknown: '发送结果未知，没有重发，请人工查看',
+  'still-running': '重载后仍在运行，没有被打断，未发送',
+  missing: '重载后读不到这个会话，未发送，请人工查看',
+  skipped: '插件没有运行，未发送，请人工处理',
+  'finished-before-reload': '重载前已自己结束本轮，未发送',
+};
+
+/**
+ * 重载命令前再读一次会话。只记下这时仍在运行的会话（包括第一次读取后才开始运行的）；
+ * 第一次记下、这时已不在运行的会话是自己结束了本轮，不发继续消息。
+ */
+export function recheckBeforeReload(initial: readonly AgentRow[], current: readonly AgentRow[], providers: readonly string[]) {
+  const recorded = runningTurns(current, providers);
+  const still = new Set(recorded.map(agent => agent.id));
+  return { recorded, finished: initial.filter(agent => !still.has(agent.id)) };
+}
+
+export type ActivationStep = 'resume' | 'check-schedules';
+
+/** 新版本加载后按顺序要做的事：先让被打断的会话继续，再验收定时任务工作区模块。两件互不跳过。 */
+export function postActivationSteps(input: { activated: boolean; pluginRunning: boolean; role: DeployRole; tracked: number }): ActivationStep[] {
+  if (!input.activated) return [];
+  const steps: ActivationStep[] = [];
+  if (input.tracked) steps.push('resume');
+  if (input.pluginRunning && input.role !== 'provider') steps.push('check-schedules');
+  return steps;
+}
+
+/** 重载前记下的运行中会话，按重载后的读回分为：被打断（不在运行）、仍在运行、读不到。 */
+export function splitAfterReload(recorded: readonly AgentRow[], after: readonly AgentRow[]) {
+  const byId = new Map(after.map(agent => [agent.id, agent]));
+  const interrupted: AgentRow[] = []; const stillRunning: AgentRow[] = []; const missing: AgentRow[] = [];
+  for (const agent of recorded) {
+    const now = byId.get(agent.id);
+    if (!now) missing.push(agent);
+    else if (now.status === 'running') stillRunning.push(agent);
+    else interrupted.push(agent);
+  }
+  return { interrupted, stillRunning, missing };
+}
+
+/** `paseo agent send --no-wait --json` 的输出。只有成功返回且输出中的 agentId 与目标一致才算已发送。 */
+export function classifySendOutput(agentId: string, stdout: string | null): ResumeSend {
+  if (stdout === null) return 'unknown';
+  try {
+    const parsed = JSON.parse(stdout) as { agentId?: unknown; status?: unknown };
+    return parsed.agentId === agentId && ['sent', 'queued', 'delivered'].includes(String(parsed.status)) ? 'sent' : 'unknown';
+  } catch { return 'unknown'; }
+}
+
+export interface ResumePort {
+  listAgents(): Promise<AgentRow[]>;
+  /** 发一次消息。抛错或输出读不懂时返回 unknown，调用方不重发。 */
+  send(agentId: string, prompt: string): Promise<ResumeSend>;
+  sleep(ms: number): Promise<void>;
+}
+
+export interface ResumeTiming { settleMs: number; confirmMs: number; pollMs: number }
+export const DEFAULT_RESUME_TIMING: ResumeTiming = { settleMs: 30_000, confirmMs: 60_000, pollMs: 2_000 };
+
+/**
+ * 重载后让被打断的会话继续：
+ * 1. 读回记下的会话，等它们不在运行（最多 settleMs）；到时仍在运行的不算被打断。
+ * 2. 被打断的会话各发一次 RESUME_PROMPT，结果未知时不重发。
+ * 3. 读回已发送的会话，最多等 confirmMs，看到运行即算已恢复。
+ */
+export async function resumeInterruptedAgents(recorded: readonly AgentRow[], port: ResumePort, timing: ResumeTiming = DEFAULT_RESUME_TIMING): Promise<ResumeResult[]> {
+  if (!recorded.length) return [];
+  let split = splitAfterReload(recorded, await port.listAgents());
+  for (let waited = 0; split.stillRunning.length && waited < timing.settleMs; waited += timing.pollMs) {
+    await port.sleep(timing.pollMs);
+    split = splitAfterReload(recorded, await port.listAgents());
+  }
+  const results = new Map<string, ResumeResult>();
+  for (const agent of split.stillRunning) results.set(agent.id, { agent, outcome: 'still-running' });
+  for (const agent of split.missing) results.set(agent.id, { agent, outcome: 'missing' });
+  const sent = new Set<string>();
+  for (const agent of split.interrupted) {
+    let outcome: ResumeSend;
+    try { outcome = await port.send(agent.id, RESUME_PROMPT); } catch { outcome = 'unknown'; }
+    if (outcome === 'sent') sent.add(agent.id);
+    results.set(agent.id, { agent, outcome: outcome === 'sent' ? 'sent-not-running' : 'unknown' });
+  }
+  for (let waited = 0; sent.size; waited += timing.pollMs) {
+    for (const agent of await port.listAgents()) {
+      if (sent.has(agent.id) && agent.status === 'running') { sent.delete(agent.id); results.set(agent.id, { agent: results.get(agent.id)!.agent, outcome: 'resumed' }); }
+    }
+    if (!sent.size || waited >= timing.confirmMs) break;
+    await port.sleep(timing.pollMs);
+  }
+  return recorded.map(agent => results.get(agent.id)!);
+}
+
+/** 输出中的一个会话：标题、ID、Provider 和重载前状态。 */
+export function describeAgent(agent: AgentRow): string {
+  return `${agent.name ?? '（无标题）'}（ID ${agent.id}，${agent.provider}，${agent.status}）`;
 }
 
 export interface PruneBackupsResult {

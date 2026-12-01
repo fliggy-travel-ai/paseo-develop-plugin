@@ -73,7 +73,12 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 - **两个实例**：角色由 `shared/instance.ts` 决定。仓库中为 `null`（兼容模式：按 main 处理并保留云端会话）。部署脚本在部署目录中写入 `'main'` 或 `'provider'`：
   - `main`（安装 ID `github-subscriptions`）：页面和除 Provider 以外的全部模块。云端程序写死调用这个 ID，所以主实例保留云端会话的 RPC 并转给 Provider 实例。
   - `provider`（安装 ID `dev-automation-providers`）：只注册 Provider 模块，状态写到 `~/.paseo/github-subscriptions/providers/`，不注册任何界面。
-- **部署**：`node --experimental-strip-types scripts/deploy.ts --role main|provider|compat --ref <标签或提交> [--install] [--reload] [--keep-backups <数量>]`。重载前检查旧实例和新实例托管的 Provider 有没有运行中轮次，有就停止。目标目录的现有角色与目标角色不同时停止；确认变更后可加 `--change-role`。`compat` 保持角色文件为 null。新版本放到位后按修改时间从新到旧保留最近 3 份 `.prev-*` 备份（可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 调整）并删除多余备份。
+- **部署**：`node --experimental-strip-types scripts/deploy.ts --role main|provider|compat --ref <标签或提交> [--install] [--reload] [--resume-interrupted] [--keep-backups <数量>]`。重载前检查旧实例和新实例托管的 Provider 有没有运行中轮次，有就停止（退出码 2）。
+  - 加 `--resume-interrupted`（要同时加 `--reload`）时不停止。脚本记下这些会话的 ID、标题、Provider 和状态，照常替换。执行重载命令前再读一次：这时已自己结束本轮的会话不发消息，输出中标为“重载前已自己结束本轮”；这时才开始运行的会话也记下。重载后读回记下的会话，最多等 30 秒。重载前在运行、重载后不在运行的会话，各发一次“插件重载打断了上一轮，请从中断处继续。”。之后再读回，最多等 60 秒，逐个输出结果：已恢复运行、已发送但未见运行、发送结果未知、仍在运行（未打断，不发）、读不到（不发）。之后照常验收定时任务工作区模块。
+  - 发送命令出错或输出读不懂时记为结果未知，不重发，由人工查看。插件重载后不是 `running` 时不发消息，列出这些会话留给人工处理。有会话没有确认恢复时退出码为 3（插件状态异常时仍为 1）。
+  - 已知限制：Paseo 的会话记录没有本轮结束原因。在第二次读取和重载命令之间（约 1 秒）自己结束本轮的会话，也会收到一条继续消息。
+  - 和 `--dry-run` 一起用时，只列出现在在运行、重载后要发继续消息的候选会话，不发消息。
+  - 目标目录的现有角色与目标角色不同时停止；确认变更后可加 `--change-role`。`compat` 保持角色文件为 null。新版本放到位后按修改时间从新到旧保留最近 3 份 `.prev-*` 备份（可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 调整）并删除多余备份。
 - **提交前扫描**：`npm run scan`（已包含在 `npm run check`），命中邮箱、Apple 隐藏邮箱、webhook 地址或令牌格式时失败。测试数据所在行写 `scan-allow`。
 
 ## 任务概览模块
@@ -208,6 +213,8 @@ npm run test:daemon
 收件队列仅存于内存：插件或 daemon 重启后未确认消息丢失，不自动对账。支持联系信号的云端会话在失联达到阈值后结束轮次；旧程序不使用该兜底。面板的停止按钮对 Paseo 开启的这轮不起作用。插件重启时，如果云端正在重试消息确认，序号可能错位并删除新到的消息。真机端到端验收需另行进行。
 
 本机可使用 `node --import ./tests/resolve-js-to-ts.mjs --experimental-strip-types scripts/rpc.ts capacity.snapshot '{}'` 调用主实例。脚本只允许 `capacity.clear-review`、`dispatch.finalize` 和已登记的只读快照方法；输出隐藏主机地址和凭据字段。
+
+等到某个时刻再做的事（例如等额度重置后再核对）：`node --experimental-strip-types scripts/wait-until.ts <带时区的 ISO 8601 时间>`。时间结尾必须是 `Z` 或 `±HH:MM`，不带时区时报错退出（退出码 2）。脚本到时返回，开始和结束时都打印 UTC 时间和本机时间。
 
 问答模式远程切换（总控只能用 paseo CLI 连 Mac mini 时）：仓库根目录 `paseo.json` 登记了 `presence-offline`、`presence-online`、`presence-auto`、`presence-status` 四个工作区脚本，调用部署目录的 `scripts/presence-mode.ts`，只改 `mode`，其余设置保持。命令：`paseo script start presence-offline --host <Mac mini> --workspace <Mac mini 上本仓库的工作区>`，再用 `paseo script ls --host <Mac mini> --workspace <同上> --json` 读该脚本的 `exitCode`：切换脚本 0 = 读回一致，1 = 失败；`presence-status` 20 = 判定在线，21 = 判定离线，22 = 未知。
 
