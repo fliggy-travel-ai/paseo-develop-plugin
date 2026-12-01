@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>原型稿第二版：主会话任务概览侧栏</title>
+<style>
+  :root{
+    --bg:#0a0b0e; --win:#111318; --side:#14171c; --panel:#15181e; --card:#1a1e25; --card2:#1f242c;
+    --line:#262a33; --line2:#2f343e; --text:#e4e7eb; --muted:#9aa1ac; --faint:#6b7280;
+    /* 状态色：语义同看板（accent 进行中类，ok 完成，warn 在等你与金色描边，danger 被阻塞，wait 中性等待） */
+    --accent:#6f8cff; --accent-soft:#1b2440;
+    --ok:#3fb27f; --ok-soft:#16301f;
+    --warn:#e8b04a; --warn-soft:#3a2c12;
+    --danger:#ef6b5f; --danger-soft:#3a1a17;
+    --wait:#8b93a1; --wait-soft:#23272f;
+    --ex-w:440px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif}
+  .stage{padding:24px;display:flex;flex-direction:column;align-items:center;gap:12px}
+  .caption{width:1440px;color:var(--faint);font-size:12px;display:flex;justify-content:space-between}
+  .window{width:1440px;height:900px;background:var(--win);border:1px solid var(--line2);border-radius:10px;overflow:hidden;
+    display:grid;grid-template-columns:248px 1fr var(--ex-w);box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  button{font:inherit;color:inherit}
+  .muted{color:var(--muted)} .faint{color:var(--faint)}
+  .ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .num{font-variant-numeric:tabular-nums}
+
+  /* 左侧栏 */
+  .side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0}
+  .traffic{height:40px;display:flex;align-items:center;gap:8px;padding:0 14px}
+  .traffic i{width:12px;height:12px;border-radius:50%;display:block}
+  .side-h{padding:6px 14px 6px;font-size:11px;color:var(--faint);letter-spacing:.04em;display:flex;justify-content:space-between}
+  .ws{margin:1px 8px;border-radius:6px;padding:6px 8px;display:flex;align-items:center;gap:8px;color:var(--muted)}
+  .ws .nm{flex:1;min-width:0}
+  .ws.cur{color:var(--text)}
+  .ws svg{flex:none}
+  .pillnum{font-size:10.5px;padding:0 5px;border-radius:8px;background:#232833;color:var(--muted);line-height:16px}
+  .agent{margin:1px 8px 1px 26px;border-radius:6px;padding:5px 8px;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px}
+  .agent.cur{background:#232a36;color:var(--text);box-shadow:inset 2px 0 0 var(--accent)}
+  .tag{font-size:10.5px;padding:0 5px;border-radius:4px;border:1px solid var(--line2);color:var(--muted);line-height:16px;flex:none}
+  .tag.main{border-color:#3a4b6e;color:#9db8ff;background:#1b2436}
+  .dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+  .side-foot{margin-top:auto;border-top:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;align-items:center;color:var(--faint);font-size:12px}
+
+  /* 中间 */
+  .mid{display:flex;flex-direction:column;min-width:0;background:var(--win)}
+  .mid-h{height:44px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:0 14px 0 18px}
+  .mid-h .ttl{font-weight:600}
+  .hbtn{height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line2);background:transparent;display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;cursor:pointer}
+  .hbtn.on{background:#1f2a3d;border-color:#35507f;color:#cfe0ff}
+  .hbtn .cnt{font-size:10.5px;background:var(--danger);color:#1a0705;border-radius:7px;padding:0 5px;line-height:15px;font-weight:700}
+  .timeline{flex:1;overflow:auto;padding:22px 0}
+  .tl{max-width:720px;margin:0 auto;padding:0 28px;display:flex;flex-direction:column;gap:16px}
+  .msg-u{align-self:flex-end;max-width:78%;background:#1f2530;border:1px solid var(--line2);border-radius:10px;padding:9px 12px}
+  .msg-a{color:#d5d9df}
+  .msg-a p{margin:0 0 6px}
+  .msg-a ul{margin:4px 0 0;padding-left:18px;color:var(--muted)}
+  .tool{border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--muted);font-size:12px;display:flex;gap:8px;align-items:center;background:#13161b}
+  .tool b{color:var(--text);font-weight:500}
+  .tool code{font:11px ui-monospace,Menlo,monospace;color:#9db8ff;background:#1b2436;padding:0 5px;border-radius:3px}
+  .composer{margin:0 auto 18px;width:calc(100% - 56px);max-width:720px;border:1px solid var(--line2);border-radius:10px;background:#161a20;padding:10px 12px}
+  .composer .ph{color:var(--faint);height:40px}
+  .composer .bar{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--faint)}
+  .composer .send{margin-left:auto;width:28px;height:28px;border-radius:7px;background:#2b3a57;display:grid;place-items:center}
+
+  /* 右侧 Explorer */
+  .ex{position:relative;border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-width:0}
+  .grip{position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:5}
+  .grip::after{content:"";position:absolute;left:3px;top:50%;width:2px;height:36px;margin-top:-18px;border-radius:2px;background:#3a404c;opacity:0;transition:opacity .15s}
+  .grip:hover::after,.grip.drag::after{opacity:1}
+  .tabs{height:44px;display:flex;align-items:flex-end;gap:2px;padding:0 10px;border-bottom:1px solid var(--line);flex:none}
+  .tab{padding:0 12px;height:34px;display:flex;align-items:center;gap:6px;color:var(--faint);border-bottom:2px solid transparent}
+  .tab.on{color:var(--text);border-bottom-color:var(--accent)}
+  .ex-body{flex:1;overflow:auto;padding:12px 14px 14px}
+  .ex-body::-webkit-scrollbar,.graph::-webkit-scrollbar,.timeline::-webkit-scrollbar{width:8px;height:8px}
+  .ex-body::-webkit-scrollbar-thumb,.graph::-webkit-scrollbar-thumb,.timeline::-webkit-scrollbar-thumb{background:#2a2f38;border-radius:4px}
+
+  .head{display:flex;gap:12px;align-items:center}
+  .head h2{margin:0;font-size:15px;font-weight:600}
+  .head .sub{font-size:12px;color:var(--muted)}
+  .head a{color:#9db8ff;text-decoration:none}
+  .fresh{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:11.5px;color:var(--faint)}
+  .fresh .hosts{display:inline-flex;gap:8px}
+  .fresh .hosts span{display:inline-flex;align-items:center;gap:4px}
+
+  /* 阶段条 */
+  .track{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));margin-top:10px;border:1px solid var(--line2);border-radius:7px;background:#13161b;overflow:hidden}
+  .tc{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 2px 6px;min-width:0;position:relative;text-align:center}
+  .tc+.tc{border-left:1px solid var(--line)}
+  .tc .lb{font-size:10px;line-height:1.2;color:var(--faint)}
+  .tc[data-st="done"] .lb{color:var(--muted)}
+  .tc[data-st="active"]{background:var(--accent-soft)}
+  .tc[data-st="active"] .lb{color:#c8d3ff;font-weight:600}
+  .tc .rw{position:absolute;top:1px;right:2px;font-size:9px;color:var(--warn);font-weight:700}
+  .sh{width:11px;height:11px;display:block;flex:none}
+  .sh[data-st="done"]{background:var(--ok);border-radius:3px}
+  .sh[data-st="active"]{border:3px solid var(--accent);border-radius:50%}
+  .sh[data-st="pending"]{border:1.5px solid #4a505c;border-radius:50%;transform:scale(.85)}
+  .sh[data-st="blocked"]{background:var(--danger);transform:rotate(45deg) scale(.8)}
+
+  /* 计数与卡点 */
+  .badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .badge{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:1px 7px;border-radius:10px;background:#1d2128;border:1px solid var(--line2);color:var(--muted)}
+  .badge b{color:var(--text);font-weight:600}
+  .badge.dash{border-style:dashed}
+  .probs{margin-top:10px;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+  .probs .ph{padding:5px 10px;font-size:11px;color:var(--faint);background:#171a20;display:flex;justify-content:space-between}
+  .kpi{display:flex;gap:8px;align-items:flex-start;padding:6px 10px;border-top:1px solid var(--line);cursor:pointer;font-size:12px}
+  .kpi:hover{background:#1a1e25}
+  .kpi .t{font-weight:600;flex:none;max-width:120px}
+  .kpi .l{flex:1;min-width:0}
+  .kpi[data-tone="danger"]{box-shadow:inset 3px 0 0 var(--danger)} .kpi[data-tone="danger"] .l{color:#ffb3aa}
+  .kpi[data-tone="warn"]{box-shadow:inset 3px 0 0 var(--warn)} .kpi[data-tone="warn"] .l{color:#f3cf8a}
+
+  /* 状态牌（同看板 .st） */
+  .st{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:3px;font-size:11px;font-weight:700;white-space:nowrap;border:1px solid transparent;line-height:17px}
+  .st[data-tone="danger"]{background:var(--danger);color:#1a0705}
+  .st[data-tone="warn"]{background:var(--warn-soft);color:var(--warn);border-color:var(--warn)}
+  .st[data-tone="accent"]{background:var(--accent-soft);color:#b7c4ff}
+  .st[data-tone="wait"]{color:var(--muted);border:1px dashed #555c68}
+  .st[data-tone="todo"]{color:var(--faint);border:1px dashed #4a505c}
+  .st[data-tone="done"]{background:var(--ok);color:#06180f}
+  .st[data-tone="faint"]{color:var(--faint);border-color:var(--line2)}
+  .waitn{display:inline-flex;align-items:center;gap:3px;padding:0 6px;border:1px solid var(--warn);border-radius:3px;background:var(--warn-soft);color:var(--warn);font-size:11px;font-weight:700;line-height:17px;white-space:nowrap}
+  .src{font-size:10.5px;padding:0 5px;border-radius:3px;line-height:16px;border:1px solid var(--line2);color:var(--faint);white-space:nowrap}
+  .src.root{border-color:#3a4b6e;color:#9db8ff}
+
+  .toolbar{display:flex;align-items:center;gap:8px;margin:14px 0 8px}
+  .seg{display:flex;background:#1b1f26;border:1px solid var(--line2);border-radius:7px;padding:2px}
+  .seg button{border:0;background:transparent;color:var(--muted);padding:3px 12px;border-radius:5px;font-size:12px;cursor:pointer}
+  .seg button.on{background:#2a303b;color:var(--text)}
+  .zoom{margin-left:auto;display:flex;gap:4px}
+  .zoom button{height:24px;min-width:24px;padding:0 6px;border:1px solid var(--line2);background:#1b1f26;border-radius:5px;color:var(--muted);font-size:12px;cursor:pointer}
+  .graph{border:1px solid var(--line);border-radius:8px;background:radial-gradient(circle,#20242c 1px,transparent 1px) 0 0/16px 16px,#13161b;
+    height:430px;overflow:auto;position:relative}
+  .graph svg{display:block;margin:0 auto}
+  .node{cursor:pointer}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+  .pulse{animation:pulse 1.6s ease-in-out infinite}
+
+  .free-h{font-size:11px;color:var(--faint);margin:10px 0 6px;display:flex;justify-content:space-between}
+  .free{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .fn{border:1px solid var(--line2);border-radius:7px;background:#1b1f27;padding:7px 9px 8px;cursor:pointer;position:relative;min-width:0}
+  .fn .nm{font-weight:500;font-size:12px}
+  .fn .ln{font-size:11px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .fn[data-tone="danger"]{border-color:var(--danger);background:var(--danger-soft)}
+  .fn[data-tone="warn"]{border-color:#6b5320;background:#211b10}
+  .fn[data-tone="todo"]{border-style:dashed;background:transparent}
+  .fn.sel{outline:1.6px solid #e4e7eb;outline-offset:-1px}
+
+  .listv{display:none;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .lgrp{padding:5px 10px;font-size:11px;color:var(--faint);background:#171a20;border-top:1px solid var(--line);display:flex;justify-content:space-between}
+  .lgrp:first-child{border-top:0}
+  .lrow{padding:6px 10px;border-top:1px solid #1e222a;cursor:pointer}
+  .lrow:hover{background:#1a1e25}
+  .lrow.sel{background:#1c2433;box-shadow:inset 2px 0 0 var(--accent)}
+  .lrow .r1{display:flex;gap:8px;align-items:center}
+  .lrow .r1 .n{font-weight:500;flex:1;min-width:0}
+  .lrow .r2{font-size:11.5px;margin-top:2px}
+  .lrow .r3{font-size:11px;color:var(--faint);margin-top:2px;display:flex;gap:10px;flex-wrap:wrap}
+  .pbar{height:4px;border-radius:2px;background:#262b35;overflow:hidden;flex:1;position:relative}
+  .pbar span{display:block;height:100%}
+  .ln-danger{color:#ffb3aa} .ln-warn{color:#f3cf8a} .ln-wait{color:var(--muted)} .ln-run{color:#c8d3ff} .ln-todo{color:var(--faint)}
+
+  /* 任务详情 */
+  .drawer{margin-top:12px;border:1px solid var(--line2);border-radius:8px;background:var(--card);overflow:hidden}
+  .dr-h{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .dr-h .t{font-weight:600;font-size:14px}
+  .dr-h .x{margin-left:auto;color:var(--faint);font-size:12px}
+  .dr-b{padding:10px 12px 12px}
+  .why{display:flex;gap:6px;align-items:flex-start;font-size:12px;margin-top:6px}
+  .kv{display:grid;grid-template-columns:52px 1fr;gap:6px 8px;font-size:12px;margin:10px 0 4px}
+  .kv .k{color:var(--faint)}
+  .dep{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:4px;background:#222731;margin:0 4px 3px 0;font-size:11.5px;line-height:18px;cursor:pointer}
+  .sec{font-size:11px;color:var(--faint);margin:12px 0 6px;display:flex;justify-content:space-between;letter-spacing:.03em}
+  .acc{display:flex;flex-direction:column;gap:4px;font-size:12px}
+  .acc .row{display:flex;gap:8px;align-items:center}
+  .acc .rsn{font-size:11.5px;color:#f3cf8a}
+
+  /* 子会话卡片 */
+  .sess{border:1px solid var(--line);border-radius:7px;background:#161a20;padding:8px 10px}
+  .sess.faded{opacity:.5}
+  .sess .l1{display:flex;align-items:center;gap:7px}
+  .sess .l1 .nm{font-weight:500;flex:1;min-width:0}
+  .sess .l2{display:flex;flex-wrap:wrap;gap:3px 10px;font-size:11.5px;color:var(--muted);margin:3px 0 6px 14px}
+  .sess .l2 span{display:inline-flex;align-items:center;gap:4px}
+  .sess .now{font-size:12px;color:#c9ced6;margin-left:14px}
+  .sess .now em{font-style:normal;color:var(--faint);margin-right:4px}
+  .sess .blk{margin:8px 0 0 14px}
+  .todo-h{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted)}
+  .todos{list-style:none;margin:5px 0 0;padding:0;font-size:11.5px;color:#c9ced6}
+  .todos li{display:flex;gap:6px;align-items:flex-start;line-height:1.45;margin-bottom:2px}
+  .todos li .m{flex:none;width:12px;margin-top:2px}
+  .todos li[data-s="done"]{color:var(--faint)}
+  .todos li[data-s="cancelled"]{color:var(--faint);text-decoration:line-through}
+  .todos li[data-s="in_progress"]{color:#c8d3ff;font-weight:500}
+  .ctx{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted)}
+  .ctx .pbar{height:5px;overflow:visible}
+  .ctx .pbar i{position:absolute;top:-3px;bottom:-3px;width:1.5px;background:var(--warn)}
+  .ctx .v{flex:none;min-width:118px;text-align:right}
+  .hint{margin:8px 0 0 14px;border:1px solid #5a4020;background:#241b10;border-radius:6px;padding:5px 8px;font-size:11.5px;color:#f3c58a;display:flex;gap:8px;align-items:center}
+  .hint.danger{border-color:#6b2a24;background:var(--danger-soft);color:#ffb3aa}
+  .hint.info{border-color:var(--line2);background:#1a1e25;color:var(--muted)}
+  .sbtn{height:24px;padding:0 9px;border-radius:5px;border:1px solid var(--line2);background:#1f242c;font-size:11.5px;color:#cfd3d9;cursor:pointer;white-space:nowrap}
+  .sbtn.pri{background:#3a2a12;border-color:#6b4a1c;color:#ffd39a}
+  .sbtn.dng{background:#3a1a17;border-color:#6b2a24;color:#ffb3aa}
+  .l4{display:flex;align-items:center;gap:8px;margin:8px 0 0 14px}
+  .hand{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin:3px 0 3px 18px;padding-left:10px;border-left:1.5px dashed #4a505c;min-height:22px}
+  .hand b{color:#c8d3ff;font-weight:600}
+  .empty{font-size:12px;color:var(--faint);padding:8px 10px;border:1px dashed var(--line2);border-radius:7px}
+
+  details.box{margin-top:12px;border:1px solid var(--line2);border-radius:8px;background:#171a20}
+  details.box.warnb{border-color:#4a3a22;background:#1b1813}
+  details.box summary{list-style:none;cursor:pointer;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:12.5px}
+  details.box summary::-webkit-details-marker{display:none}
+  details.box .chev{transition:transform .15s;color:var(--faint)}
+  details.box[open] .chev{transform:rotate(90deg)}
+  details.box .inner{padding:0 12px 10px;display:flex;flex-direction:column;gap:8px}
+  .ev{display:flex;gap:8px;font-size:12px;align-items:flex-start}
+  .ev .tm{color:var(--faint);flex:none;width:36px}
+  .ev .dt{width:7px;height:7px;border-radius:50%;flex:none;margin-top:6px}
+
+  .ex-foot{flex:none;border-top:1px solid var(--line);padding:7px 14px 8px;font-size:11px;color:var(--faint);background:#13161b}
+  .legend{display:flex;flex-wrap:wrap;gap:4px 11px;margin-bottom:3px}
+  .legend span{display:inline-flex;align-items:center;gap:4px}
+  .sw{width:9px;height:9px;border-radius:2px;display:inline-block}
+
+  /* 多需求总览屏幕 */
+  .fleet{width:1440px;background:var(--win);border:1px solid var(--line2);border-radius:10px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .fl-h{height:48px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:0 20px}
+  .fl-h .ttl{font-weight:600;font-size:14px}
+  .fl-cols{display:grid;grid-template-columns:1fr 1.6fr 1fr;gap:14px;padding:16px 20px 20px}
+  .fl-col h3{margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:600;display:flex;gap:8px;align-items:center}
+  .fl-col .cards{display:flex;flex-direction:column;gap:10px}
+  .fl-col.doing .cards{display:grid;grid-template-columns:1fr 1fr}
+  .nc{border:1px solid var(--line2);border-radius:8px;background:var(--card);padding:10px 12px;cursor:pointer}
+  .nc[data-tone="danger"]{border-color:var(--danger)}
+  .nc[data-tone="todo"]{border-style:dashed;background:transparent}
+  .nc .t1{display:flex;align-items:center;gap:8px}
+  .nc .t1 b{font-size:13.5px;flex:1;min-width:0}
+  .nc .strip{display:flex;gap:3px;margin:8px 0 6px}
+  .nc .strip i{flex:1;height:5px;border-radius:2px;background:#2a2f39}
+  .nc .strip i[data-st="done"]{background:var(--ok)}
+  .nc .strip i[data-st="active"]{background:var(--accent)}
+  .nc .strip i[data-st="blocked"]{background:var(--danger)}
+  .nc .meta{font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:3px 12px}
+  .nc .pl{font-size:11.5px;margin-top:5px}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="caption"><span>原型稿第二版：主会话专属的 Explorer 标签「任务概览」（状态与说法对齐开发进展看板）</span><span>示意尺寸 1440 × 900，右侧栏可拖动左边缘调整宽度；地址加 ?tall 拉高到 1900</span></div>
+
+  <div class="window" id="win">
+    <!-- 左侧栏 -->
+    <aside class="side">
+      <div class="traffic"><i style="background:#ec6a5e"></i><i style="background:#f4bf4f"></i><i style="background:#61c554"></i></div>
+      <div class="side-h"><span>工作区</span><span>＋</span></div>
+      <div class="ws cur">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 3l3 3 3-3" stroke="#9aa1ac" fill="none" stroke-width="1.4"/></svg>
+        <span class="nm ellipsis">【实现】酒店比价改造</span>
+        <span class="pillnum" style="background:var(--danger-soft);color:#ffb3aa">2</span>
+      </div>
+      <div class="agent cur"><span class="dot" style="background:var(--accent)"></span><span class="ellipsis" style="flex:1">酒店比价需求协调</span><span class="tag main">主会话</span></div>
+      <div class="ws" style="margin-top:6px">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="#6b7280" fill="none" stroke-width="1.4"/></svg>
+        <span class="nm ellipsis">【酒店比价】后端比价服务</span><span class="pillnum">1</span>
+      </div>
+      <div class="ws">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="#6b7280" fill="none" stroke-width="1.4"/></svg>
+        <span class="nm ellipsis">【酒店比价】比价页面</span><span class="pillnum">2</span>
+      </div>
+      <div class="ws">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="#6b7280" fill="none" stroke-width="1.4"/></svg>
+        <span class="nm ellipsis">【酒店比价】数据迁移</span><span class="pillnum" style="background:var(--danger-soft);color:#ffb3aa">1</span>
+      </div>
+      <div class="ws">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="#6b7280" fill="none" stroke-width="1.4"/></svg>
+        <span class="nm ellipsis">【联调验收】机票退改规则同步</span><span class="pillnum">3</span>
+      </div>
+      <div class="ws">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="#6b7280" fill="none" stroke-width="1.4"/></svg>
+        <span class="nm ellipsis">【评审与审计】额度面板修复</span><span class="pillnum">1</span>
+      </div>
+      <div class="ws">
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="#6b7280" fill="none" stroke-width="1.4"/></svg>
+        <span class="nm ellipsis">【总协调】需求巡检</span>
+      </div>
+      <div class="side-foot"><span class="dot" style="background:var(--ok)"></span>两台主机在线<span style="margin-left:auto">设置</span></div>
+    </aside>
+
+    <!-- 中间 -->
+    <main class="mid">
+      <div class="mid-h">
+        <span class="ttl">酒店比价需求协调</span><span class="tag main">主会话</span>
+        <span class="faint" style="font-size:12px">Claude Opus 5.5 · Mac mini</span>
+        <div style="margin-left:auto;display:flex;gap:6px">
+          <button class="hbtn"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 2h7l3 3v9H3z"/><path d="M10 2v3h3"/></svg>文件</button>
+          <button class="hbtn on" title="任务概览：需要你和在等你的数量">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="1.5" width="5" height="3" rx="1"/><rect x="1.5" y="11.5" width="5" height="3" rx="1"/><rect x="9.5" y="11.5" width="5" height="3" rx="1"/><path d="M8 4.5v3M4 11.5V9h8v2.5"/></svg>
+            任务概览<span class="cnt" id="hdrCnt">2</span>
+          </button>
+        </div>
+      </div>
+      <div class="timeline"><div class="tl">
+        <div class="msg-u">按确认过的方案推进酒店比价改造。后端、前端、数据迁移可以并行，真机验收两台主机都要做。</div>
+        <div class="tool"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#3fb27f" stroke-width="1.6"/><path d="M5 8l2 2 4-4" stroke="#3fb27f" stroke-width="1.6" fill="none"/></svg><b>任务概览：登记拓扑</b><code>task_overview_register</code>14 项任务，12 条依赖</div>
+        <div class="msg-a">
+          <p>任务拓扑已登记。接口契约已完成，下面三项任务已并行派发：</p>
+          <ul>
+            <li>后端比价服务：实现会话在 Mac mini。前任会话上下文超过 smart zone，已在阶段边界交接。</li>
+            <li>前端比价页面：实现已推送，评审会话正在核对。</li>
+            <li>数据迁移脚本：测试库演练通过，等你批准预发库写入。</li>
+          </ul>
+        </div>
+        <div class="tool"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#3fb27f" stroke-width="1.6"/><path d="M5 8l2 2 4-4" stroke="#3fb27f" stroke-width="1.6" fill="none"/></svg><b>任务概览：登记状态</b><code>task_overview_update</code>真机验收两项：等依赖，验收环境由运维任务提供</div>
+        <div class="msg-a">
+          <p>需要你处理两项：批准数据迁移会话对预发库写入；确认差价提示文案。两项都在任务概览的卡点列表中。</p>
+          <p>性能压测会话被标为疑似兜圈子，我已让它先停下并回报超时原因。</p>
+        </div>
+      </div></div>
+      <div class="composer">
+        <div class="ph">给主会话发消息…</div>
+        <div class="bar"><span>Claude Opus 5.5</span><span>·</span><span>思考 高</span><span class="send"><svg width="12" height="12" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke="#cfe0ff" stroke-width="1.8" fill="none"/></svg></span></div>
+      </div>
+    </main>
+
+    <!-- 右侧 Explorer -->
+    <section class="ex" id="ex">
+      <div class="grip" id="grip" title="拖动调整宽度"></div>
+      <div class="tabs">
+        <div class="tab">文件</div>
+        <div class="tab">变更</div>
+        <div class="tab on">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="1.5" width="5" height="3" rx="1"/><rect x="1.5" y="11.5" width="5" height="3" rx="1"/><rect x="9.5" y="11.5" width="5" height="3" rx="1"/><path d="M8 4.5v3M4 11.5V9h8v2.5"/></svg>
+          任务概览
+        </div>
+      </div>
+
+      <div class="ex-body" id="exBody">
+        <!-- 需求头部 -->
+        <div class="head">
+          <svg width="56" height="56" viewBox="0 0 56 56" style="flex:none" aria-label="实现进度">
+            <circle cx="28" cy="28" r="23" fill="none" stroke="#252a34" stroke-width="5"/>
+            <circle id="ring" cx="28" cy="28" r="23" fill="none" stroke="#3fb27f" stroke-width="5" stroke-linecap="round" transform="rotate(-90 28 28)"/>
+            <text x="28" y="32" text-anchor="middle" font-size="13" font-weight="600" fill="#e4e7eb" id="ringTxt"></text>
+          </svg>
+          <div style="min-width:0;flex:1">
+            <h2>酒店比价改造</h2>
+            <div class="sub ellipsis">商家后台展示各渠道价格和差价提示</div>
+            <div class="sub" style="margin-top:2px"><a href="#">需求单</a> · <a href="#">交付记录</a> · <span id="doneLine" style="color:var(--text)"></span></div>
+          </div>
+        </div>
+        <div class="fresh">
+          <span title="插件采集时间，不依赖跟踪子代理">采集于 12 秒前 · 阶段由主会话登记于 25 分钟前</span>
+          <span class="hosts"><span><i class="dot" style="background:var(--ok)"></i>Mac mini</span><span><i class="dot" style="background:var(--ok)"></i>MacBook</span></span>
+        </div>
+
+        <div class="track" id="track"></div>
+        <div class="badges" id="badges"></div>
+        <div class="probs" id="probs"></div>
+
+        <div class="toolbar">
+          <div class="seg"><button id="vGraph" class="on">拓扑图</button><button id="vList">列表</button></div>
+          <div class="zoom" id="zoomBox">
+            <button id="zOut" title="缩小">−</button>
+            <button id="zIn" title="放大">＋</button>
+            <button id="zFit" title="适应宽度">适应宽度</button>
+          </div>
+        </div>
+        <div id="graphWrap">
+          <div class="graph" id="graph"></div>
+          <div class="free-h"><span>没有依赖的任务</span><span>按卡点、进行中、等待、未开始、完成排序</span></div>
+          <div class="free" id="free"></div>
+        </div>
+        <div class="listv" id="listv"></div>
+
+        <div class="drawer" id="drawer"></div>
+
+        <details class="box warnb" open>
+          <summary>
+            <svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="currentColor" fill="none" stroke-width="1.4"/></svg>
+            <span>未关联任务的子会话</span><span class="badge" style="border-color:#5a4020"><b style="color:#f3c58a">1</b></span>
+          </summary>
+          <div class="inner">
+            <div style="font-size:11.5px;color:#d9b27a">下面的子会话带有本需求标签，但没有关联到任务，进度不计入实现进度。</div>
+            <div id="unlinked"></div>
+          </div>
+        </details>
+
+        <details class="box">
+          <summary>
+            <svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l3 3-3 3" stroke="currentColor" fill="none" stroke-width="1.4"/></svg>
+            <span>最近事件</span><span class="faint" style="font-size:11.5px">插件比较前后两次结果自动记录，保留 14 天</span>
+          </summary>
+          <div class="inner" id="events"></div>
+        </details>
+      </div>
+
+      <div class="ex-foot">
+        <div class="legend">
+          <span><i class="sw" style="border:1px dashed #6b7280"></i>未开始</span>
+          <span><i class="sw" style="background:var(--accent)"></i>进行中 / 验证中 / 评审中</span>
+          <span><i class="sw" style="border:1px dashed var(--wait)"></i>等待</span>
+          <span><i class="sw" style="background:var(--warn)"></i>在等你</span>
+          <span><i class="sw" style="background:var(--danger)"></i>被阻塞</span>
+          <span><i class="sw" style="background:var(--ok)"></i>完成</span>
+        </div>
+        <div class="legend">
+          <span><svg width="20" height="6"><path d="M0 3h20" stroke="#7a8496" stroke-width="1.4"/></svg>依赖</span>
+          <span><svg width="20" height="6"><path d="M0 3h20" stroke="#e8b04a" stroke-width="1.6" stroke-dasharray="4 3"/></svg>等待</span>
+          <span><i class="sw" style="border:2px solid var(--warn);background:transparent"></i>2 个以上任务在等它</span>
+        </div>
+        <div>任务和依赖由主会话登记；状态由插件按会话状态推导；工作项取自子会话待办清单；上下文取自 Paseo 用量。</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 多需求总览屏幕 -->
+  <div class="caption" style="margin-top:28px"><span>原型稿第二版：插件屏幕「任务总览」（开发自动化 → 任务总览），替代看板首页</span><span>点击需求卡片：跳到该主会话的工作区并打开右侧栏</span></div>
+  <div class="fleet">
+    <div class="fl-h"><span class="ttl">任务总览</span><span class="faint" style="font-size:12px">两台主机的全部主会话 · 采集于 8 秒前</span>
+      <span style="margin-left:auto" class="badges" id="fleetBadges"></span></div>
+    <div class="fl-cols" id="fleet"></div>
+  </div>
+</div>
+
+<script>
+/* ---------- 词表（同看板） ---------- */
+const STAGES = [['confirm','需求确认'],['proto','原型'],['dispatch','工单分发'],['build','实现'],['test','测试'],['release','发布'],['accept','联调验收'],['review','评审与审计'],['retro','复盘'],['close','收尾']];
+const ST = { todo:['未开始','todo'], doing:['进行中','accent'], verifying:['验证中','accent'], reviewing:['评审中','accent'], waiting:['等待','wait'], blocked:['被阻塞','danger'], done:['完成','done'] };
+const WAIT_KIND = { root:'等主会话', user:'在等你', merge:'等合并', dependency:'等依赖', review:'等评审', handoff:'等接手' };
+const ROLE = { module:'实现', quality:'质量', delivery:'交付', review:'评审', ui:'界面', scheme:'方案' };
+const SSTATE = { running:['运行中','var(--accent)'], idle:['空闲','var(--wait)'], waiting:['等待','var(--warn)'], stuck:['卡住','var(--danger)'], error:['失败','var(--danger)'], closed:['已关闭','#4b5260'] };
+const TONE_C = { danger:'#ef6b5f', warn:'#e8b04a', accent:'#6f8cff', wait:'#8b93a1', todo:'#6b7280', done:'#3fb27f' };
+
+/* ---------- 示例数据 ---------- */
+const STAGE_ST = { confirm:'done', proto:'done', dispatch:'done', build:'active', test:'active', release:'pending', accept:'pending', review:'pending', retro:'pending', close:'pending' };
+const REWORK = { build:1 };
+
+// 会话：todo 状态 d 完成、p 进行中、o 未开始、x 取消
+const S = {
+  research:{name:'比价数据源调研',role:'scheme',model:'DeepSeek Flash 4.1',host:'Mac mini',status:'closed',life:'archived',ago:'3 小时前',
+    now:'三家数据源的字段和更新频率已整理成对照表。',todos:[['整理三家数据源字段','d'],['核对更新频率','d'],['核对调用限额','d'],['写对照表','d']],ctx:{src:'unknown'}},
+  contract:{name:'比价接口契约',role:'scheme',model:'Antigravity Neon',host:'MacBook',status:'closed',life:'archived',ago:'2 小时前',
+    now:'契约文档已合入，错误码表已补齐。',todos:[['定义比价查询接口','d'],['定义缓存刷新接口','d'],['定义历史价格接口','d'],['补错误码表','d'],['前后端确认字段','d'],['合入契约文档','d']],ctx:{src:'provider',used:388000,max:1000000}},
+  beOld:{name:'后端比价服务实现（前任）',role:'module',model:'Gemini Hydrogen',host:'Mac mini',status:'closed',life:'replaced',replacedBy:'be',ago:'1 小时前',
+    now:'已写交接说明：缓存分片完成，单测剩两个用例。',todos:[['定位比价查询入口','d'],['按契约实现比价查询接口','d'],['接入分片缓存','d']],ctx:{src:'provider',used:612000,max:1000000}},
+  be:{name:'后端比价服务实现',role:'module',model:'Gemini Hydrogen',host:'Mac mini',status:'running',life:'active',ago:'3 分钟前',
+    now:'正在补充缓存失效测试',todos:[['定位比价查询入口','d'],['按契约实现比价查询接口','d'],['接入按商家与日期分片的缓存','d'],['比价接口单测','d'],['补缓存失效后 5 秒内返回最新价格的测试','p'],['本地跑全部检查','o'],['推送并写交付回报','o']],other:2,ctx:{src:'provider',used:418000,max:1000000}},
+  fe:{name:'比价页面开发',role:'module',model:'grok 4.7',host:'MacBook',status:'idle',life:'active',ago:'22 分钟前',
+    now:'页面改动已推送，补上了空数据提示文案，等评审结论。',todos:[['接入比价接口','d'],['价格对比表格','d'],['差价提示','d'],['空数据状态','d'],['加载中状态','d'],['出错状态','d'],['修复第 1 轮验收退回','d'],['推送并写交付回报','d']],ctx:{src:'provider',used:302000,max:1000000}},
+  feRev:{name:'比价页面评审',role:'review',model:'Kimi K3.1 Pro',host:'Mac mini',status:'running',life:'active',ago:'1 分钟前',
+    now:'按需求维度核对空数据、加载中、出错三种状态',todos:[['读需求和契约','d'],['规范维度审查','d'],['需求维度审查','p'],['核对界面走查问题','o'],['写评审结论','o']],ctx:{src:'provider',used:96000,max:256000}},
+  mig:{name:'历史价格数据迁移',role:'module',model:'DeepSeek Flash 4.1',host:'Mac mini',status:'waiting',life:'active',ago:'6 分钟前',
+    now:'测试库演练通过，行数核对一致，请求对预发库执行写入。',todos:[['写迁移脚本','d'],['写回滚脚本','d'],['测试库演练','d'],['行数核对','d'],['抽样核对价格','d'],['写演练报告','d'],['预发库执行迁移','p'],['预发库抽样核对','o']],
+    ctx:{src:'unknown'},ask:{kind:'permission',text:'请求对预发库执行迁移写入'}},
+  env:{name:'预发验收环境搭建',role:'quality',model:'GPT 6.2 sol',host:'MacBook',status:'running',life:'active',ago:'2 分钟前',
+    now:'跑预发环境冒烟：比价接口 12/20 项通过',todos:[['申请预发环境','d'],['部署后端和页面','d'],['导入迁移后的数据','d'],['跑冒烟检查','p'],['交给验收会话','o']],ctx:{src:'estimate-input',used:210000}},
+  qaMini:{name:'真机验收 Mac mini',role:'quality',model:'GPT 6.2 sol',host:'Mac mini',status:'idle',life:'active',ago:'35 分钟前',
+    now:'已准备验收清单和测试商家，等验收环境。',todos:[['读验收清单','d'],['准备测试商家','d'],['部署候选版本','o'],['逐项核对','o'],['录屏','o'],['写回需求单','o']],ctx:{src:'estimate-input',used:64000}},
+  qaBook:{name:'真机验收 MacBook',role:'quality',model:'Gemini Hydrogen',host:'MacBook',status:'idle',life:'active',ago:'41 分钟前',
+    now:'已读验收清单，等验收环境。',todos:[['读验收清单','d'],['准备测试商家','o'],['部署候选版本','o'],['逐项核对','o'],['录屏','o'],['写回需求单','o']],ctx:{src:'provider',used:40000,max:1000000}},
+  perf:{name:'比价接口性能压测',role:'quality',model:'GPT 6.2 sol',host:'Mac mini',status:'running',life:'active',ago:'1 分钟前',
+    now:'第 3 次重跑压测数据生成脚本',todos:[['生成 2000 家商家 30 天价格数据','p'],['压测比价查询','o'],['压测缓存刷新','o'],['整理结果','o'],['写交付回报','o']],
+    ctx:{src:'estimate-input',used:520000},loop:{level:'suspect',problem:'压测数据生成脚本连续 3 次超时，错误相同'}},
+  copy:{name:'商家后台文案校对',role:'ui',model:'Kimi K3.1 Pro',host:'MacBook',status:'waiting',life:'active',ago:'9 分钟前',
+    now:'差价提示有两种写法，需要用户选择。',todos:[['收集页面文案','d'],['对照产品术语','d'],['标出不一致项','d'],['定稿差价提示','p']],ctx:{src:'provider',used:58000,max:256000},
+    ask:{kind:'question',text:'差价提示用“比全网低”还是“比均价低”？'}},
+  alarm:{name:'监控告警配置',role:'delivery',model:'DeepSeek Flash 4.1',host:'Mac mini',status:'idle',life:'active',ago:'15 分钟前',
+    now:'告警规则已合入，已写交付回报，等主会话验收。',todos:[['列出比价接口指标','d'],['配置延迟告警','d'],['配置错误率告警','d'],['演练告警','d'],['写交付回报','d']],ctx:{src:'unknown'}},
+  cache:{name:'比价缓存预热脚本',role:'module',model:'GPT 6.2 sol',host:'MacBook',status:'running',life:'active',ago:'4 分钟前',
+    now:'按商家活跃度排序预热缓存',todos:[['读缓存分片规则','d'],['写预热脚本','p'],['本地验证','o'],['写交付回报','o']],ctx:{src:'estimate-input',used:88000}},
+};
+
+// 任务：status/line 是插件推导或主会话登记后的结果；src 说明来源
+const T = [
+  {id:'research',name:'比价数据源调研',layer:0,x:200,status:'done',deps:[],sess:['research'],
+   desc:'整理三家价格数据源的字段、更新频率和调用限额。',why:'主会话验收后登记完成',src:'root'},
+  {id:'contract',name:'接口契约设计',layer:1,x:200,status:'done',deps:['research'],sess:['contract'],
+   desc:'定义比价查询、缓存刷新和历史价格三个接口的契约。',why:'主会话验收后登记完成',src:'root'},
+  {id:'backend',name:'后端比价服务',layer:2,x:68,status:'doing',deps:['contract'],sess:['beOld','be'],
+   desc:'按契约实现比价查询接口，并接入按商家与日期分片的价格缓存。',why:'实现会话运行中，最近活动 3 分钟前',src:'auto',
+   pr:'合并请求：草稿 · 检查进行中',hand:[{from:'beOld',to:'be',kind:'接替',note:'前任上下文超过 smart zone，在阶段边界交接'}]},
+  {id:'frontend',name:'前端比价页面',layer:2,x:200,status:'reviewing',deps:['contract'],sess:['fe','feRev'],
+   desc:'实现商家后台的比价页面，展示各渠道价格和差价提示。',why:'评审会话运行中，实现会话空闲',src:'auto',
+   pr:'合并请求：待评审 · 检查通过',hand:[{from:'fe',to:'feRev',kind:'送评审',note:'修复验收退回后送评审'}],
+   acc:{status:'returned',rounds:[{n:1,result:'returned',reason:'空数据状态没有提示文案'}]}},
+  {id:'migrate',name:'数据迁移脚本',layer:2,x:332,status:'blocked',deps:['contract'],sess:['mig'],
+   desc:'把历史价格数据迁移到新表，并保留回滚脚本。',line:'需要你：批准历史价格迁移会话对预发库执行写入',why:'关联会话有待审批的权限请求',src:'auto'},
+  {id:'integ',name:'前后端联调',layer:3,x:134,status:'todo',deps:['backend','frontend','migrate'],sess:[],
+   desc:'用迁移后的数据跑通比价页面到比价接口的完整链路。',line:'等依赖：后端比价服务、前端比价页面、数据迁移脚本',why:'还没有会话开始做这个任务',src:'auto'},
+  {id:'env',name:'预发验收环境',layer:3,x:300,status:'verifying',deps:['migrate'],sess:['env'],
+   desc:'搭建预发验收环境，导入迁移后的数据，供两台主机的真机验收使用。',why:'质量会话运行中，没有实现会话在运行',src:'auto'},
+  {id:'qaMini',name:'真机验收 Mac mini',layer:4,x:134,status:'waiting',wk:'dependency',waitOn:['env'],deps:['integ'],sess:['qaMini'],
+   desc:'在 Mac mini 上部署并逐项核对比价页面的真实业务输出。',line:'验收环境由运维任务提供',why:'主会话登记：等预发验收环境',src:'root',
+   acc:{status:'not_started',rounds:[]}},
+  {id:'qaBook',name:'真机验收 MacBook',layer:4,x:266,status:'waiting',wk:'dependency',waitOn:['env'],deps:['integ'],sess:['qaBook'],
+   desc:'在 MacBook 上部署并逐项核对比价页面的真实业务输出。',line:'验收环境由运维任务提供',why:'主会话登记：等预发验收环境',src:'root',
+   acc:{status:'not_started',rounds:[]}},
+  {id:'review',name:'代码审查',layer:5,x:200,status:'todo',deps:['qaMini','qaBook'],sess:[],
+   desc:'按规范维度和需求维度审查全部改动。',line:'等依赖：真机验收 Mac mini、真机验收 MacBook',why:'还没有会话开始做这个任务',src:'auto'},
+  {id:'deploy',name:'合并部署',layer:6,x:200,status:'todo',deps:['review'],sess:[],
+   desc:'合并改动并部署到两台主机，部署结果写回需求单。',line:'等依赖：代码审查',why:'还没有会话开始做这个任务',src:'auto'},
+  // 没有依赖的任务
+  {id:'perf',name:'比价接口性能压测',status:'doing',deps:[],sess:['perf'],free:true,
+   desc:'按 2000 家商家、30 天价格压测比价查询和缓存刷新。',why:'质量会话运行中，最近一轮同名工具调用连续失败 3 次',src:'auto'},
+  {id:'copy',name:'商家后台文案校对',status:'waiting',wk:'user',deps:[],sess:['copy'],free:true,
+   desc:'统一比价页面的文案和产品术语。',line:'确认差价提示用“比全网低”还是“比均价低”',why:'关联会话有待答提问',src:'auto'},
+  {id:'alarm',name:'监控告警配置',status:'waiting',wk:'root',deps:[],sess:['alarm'],free:true,
+   desc:'为比价接口配置延迟和错误率告警。',line:'子会话已结束本轮',why:'关联会话都已空闲',src:'auto'},
+];
+const UNLINKED = ['cache'];
+const EVENTS = [
+  ['14:32','bad','数据迁移脚本变为被阻塞：需要你批准预发库写入'],
+  ['14:28','bad','比价接口性能压测：疑似兜圈子，压测数据生成脚本连续 3 次超时'],
+  ['14:20','info','后端比价服务：新实现会话接替前任，前任上下文超过 smart zone'],
+  ['14:05','info','前端比价页面变为评审中：评审会话开始'],
+  ['13:50','bad','前端比价页面：验收录屏第 1 轮退回，空数据状态没有提示文案'],
+  ['13:12','good','接口契约设计完成'],
+];
+
+const byId = Object.fromEntries(T.map(t=>[t.id,t]));
+T.forEach(t=>{ t.next = T.filter(o=>o.deps.includes(t.id)).map(o=>o.id); t.waitedBy = T.filter(o=>o.status==='waiting'&&(o.waitOn||[]).includes(t.id)).map(o=>o.id); });
+
+/* ---------- 推导出的显示：同看板 tview ---------- */
+function activeSess(t){ return t.sess.map(k=>S[k]).filter(s=>s.life==='active'); }
+function pctOf(t){ let d=0,n=0; t.sess.forEach(k=>{const s=S[k]; if(s.life==='replaced')return; s.todos.forEach(x=>{ if(x[1]==='x')return; n++; if(x[1]==='d')d++; });}); return n?{d,n,p:Math.round(d/n*100)}:null; }
+function view(t){
+  const st = ST[t.status]; const v = { label:st[0], tone:st[1], line:null, lt:'', prob:null };
+  if(t.status==='waiting' && t.wk){ v.label = WAIT_KIND[t.wk]; }
+  const loopS = activeSess(t).find(s=>s.loop && s.loop.level!=='none');
+  if(t.status==='blocked'){ v.line=t.line; v.lt='danger'; v.prob='需要你'; }
+  else if(loopS){ const lp=loopS.loop.level==='looping'; v.label=lp?'兜圈子':'疑似兜圈子'; v.tone=lp?'danger':'warn'; v.line=(lp?'兜圈子：':'疑似兜圈子：')+loopS.loop.problem; v.lt=v.tone; v.prob=v.label; }
+  else if(t.status==='waiting' && t.wk==='user'){ v.tone='warn'; v.line='在等你：'+t.line; v.lt='warn'; v.prob='在等你'; }
+  else if(t.status==='waiting'){ const won=(t.waitOn||[]).map(w=>byId[w].name); v.line=(won.length?'等 '+won.join('、'):WAIT_KIND[t.wk])+'：'+t.line; v.lt='wait'; }
+  else if(t.status==='todo'){ v.line=t.line||null; v.lt='todo'; }
+  else if(t.status==='done'){ v.line=null; }
+  else { const run=activeSess(t).find(s=>s.status==='running'); v.line=run?run.now:t.why; v.lt='run'; }
+  v.pct = pctOf(t);
+  return v;
+}
+const lnCls = {danger:'ln-danger',warn:'ln-warn',wait:'ln-wait',run:'ln-run',todo:'ln-todo'};
+const chip = (label,tone)=>`<span class="st" data-tone="${tone}">${label}</span>`;
+const fmtK = n=> n>=1000000 ? (n/1000000).toFixed(n%1000000?1:0)+'M' : Math.round(n/1000)+'K';
+
+/* ---------- 头部、阶段条、计数、卡点 ---------- */
+(function header(){
+  let d=0,n=0; T.forEach(t=>{const p=pctOf(t); if(p){d+=p.d;n+=p.n;}});
+  const pct = Math.round(d/n*100), C=2*Math.PI*23;
+  document.getElementById('ring').setAttribute('stroke-dasharray',(C*pct/100).toFixed(1)+' '+C.toFixed(1));
+  document.getElementById('ringTxt').textContent = pct+'%';
+  const done = T.filter(t=>t.status==='done').length;
+  document.getElementById('doneLine').innerHTML = `完成 <b>${done}</b> / 共 ${T.length} 项任务 · 实现 <b>${pct}%</b>`;
+
+  document.getElementById('track').innerHTML = STAGES.map(([k,l])=>`<div class="tc" data-st="${STAGE_ST[k]}" title="${l}：${({done:'已完成',active:'进行中',pending:'未开始',blocked:'被阻塞'})[STAGE_ST[k]]}">
+    ${REWORK[k]?`<span class="rw" title="退回 ${REWORK[k]} 次">↺${REWORK[k]}</span>`:''}<i class="sh" data-st="${STAGE_ST[k]}"></i><span class="lb">${l}</span></div>`).join('');
+
+  const order = ['doing','verifying','reviewing','waiting','blocked','done','todo'];
+  const cnt = {}; T.forEach(t=>cnt[t.status]=(cnt[t.status]||0)+1);
+  document.getElementById('badges').innerHTML = order.filter(k=>cnt[k]).map(k=>{
+    const tone = ST[k][1], c = TONE_C[tone];
+    const dot = (tone==='todo'||tone==='wait') ? `<i class="dot" style="border:1px dashed ${c};width:8px;height:8px"></i>` : `<i class="dot ${k==='doing'?'pulse':''}" style="background:${c}"></i>`;
+    const ex = k==='blocked' ? ' style="border-color:#6b2a24;background:var(--danger-soft)"' : '';
+    return `<span class="badge${tone==='todo'||tone==='wait'?' dash':''}"${ex}>${dot}${ST[k][0]} <b>${cnt[k]}</b></span>`;
+  }).join('');
+
+  const rows = T.map(t=>({t,v:view(t)})).filter(r=>r.v.prob).sort((a,b)=>(a.v.lt==='danger'?0:1)-(b.v.lt==='danger'?0:1));
+  const you = rows.filter(r=>r.v.prob==='需要你'||r.v.prob==='在等你').length;
+  document.getElementById('hdrCnt').textContent = you;
+  document.getElementById('probs').innerHTML = `<div class="ph"><span>卡点 ${rows.length} 项</span><span>等主会话、等合并、等依赖、等评审、等接手不计入</span></div>` +
+    rows.map(r=>`<div class="kpi" data-tone="${r.v.lt}" data-id="${r.t.id}"><span class="t ellipsis">${r.t.name}</span><span class="l">${r.v.line}</span></div>`).join('');
+  document.querySelectorAll('#probs .kpi').forEach(e=>e.addEventListener('click',()=>select(e.dataset.id)));
+})();
+
+/* ---------- 拓扑图 ---------- */
+const NW=116, NH=60, STEP=88, TOP=24, GW=400;
+const G = T.filter(t=>!t.free);
+const GH = TOP*2 + Math.max(...G.map(t=>t.layer))*STEP + NH;
+let scale=1, selected='backend';
+const ny = t => TOP + t.layer*STEP;
+
+function renderGraph(){
+  let edges='', waits='', nodes='';
+  G.forEach(t=>t.deps.forEach(d=>{
+    const s=byId[d]; const x1=s.x, y1=ny(s)+NH, x2=t.x, y2=ny(t)-2, my=(y2-y1)/2;
+    const hl = selected===t.id||selected===d, ok = s.status==='done';
+    const col = hl ? '#c3cbd9' : (ok ? '#7a8496' : '#4d5462');
+    edges += `<path d="M${x1} ${y1} C${x1} ${y1+my} ${x2} ${y2-my} ${x2} ${y2}" fill="none" stroke="${col}" stroke-width="${hl?1.8:1.3}" marker-end="url(#${hl?'arH':'arN'})"/>`;
+  }));
+  // 等待边：从被等的任务画到等待它的任务，虚线金色，不参与分层
+  G.forEach(t=>(t.status==='waiting'?(t.waitOn||[]):[]).forEach(w=>{
+    const s=byId[w]; if(s.free) return;
+    const x1=s.x-18, y1=ny(s)+NH, x2=t.x+30, y2=ny(t)-2, my=(y2-y1)/2;
+    waits += `<path d="M${x1} ${y1} C${x1} ${y1+my} ${x2} ${y2-my} ${x2} ${y2}" fill="none" stroke="#e8b04a" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#arW)" opacity="${selected===t.id||selected===w?1:.8}"/>`;
+  }));
+  G.forEach(t=>{
+    const v=view(t), x=t.x-NW/2, y=ny(t), sel=t.id===selected, c=TONE_C[v.tone];
+    const neck = t.waitedBy.length>1;
+    const fill = v.tone==='danger' ? '#2e1714' : v.tone==='warn' ? '#261f12' : v.tone==='todo' ? '#15181e' : '#1b1f27';
+    const stroke = sel ? '#e4e7eb' : neck ? '#e8b04a' : v.tone==='danger' ? '#ef6b5f' : '#2f343e';
+    let g = `<g class="node" data-id="${t.id}">`;
+    g += `<rect x="${x}" y="${y}" width="${NW}" height="${NH}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${sel||neck?1.8:1}" ${v.tone==='todo'&&!sel?'stroke-dasharray="4 3"':''}/>`;
+    if(v.tone!=='todo') g += `<rect x="${x}" y="${y}" width="3" height="${NH}" rx="1.5" fill="${c}" class="${t.status==='doing'?'pulse':''}"/>`;
+    g += `<text x="${x+10}" y="${y+17}" font-size="12" font-weight="500" fill="${v.tone==='todo'?'#8b93a1':'#e4e7eb'}">${t.name}</text>`;
+    g += `<text x="${x+10}" y="${y+33}" font-size="10.5" font-weight="600" fill="${c}">${v.label}${v.pct&&t.status!=='done'&&t.status!=='todo'?` · 实现 ${v.pct.p}%`:''}</text>`;
+    // 第三行：进度条，或者等谁
+    if(t.status==='waiting' && t.waitOn) g += `<text x="${x+10}" y="${y+49}" font-size="10" fill="#9aa1ac">等 ${t.waitOn.map(w=>byId[w].name).join('、')}</text>`;
+    else if(t.status==='todo') g += `<text x="${x+10}" y="${y+49}" font-size="10" fill="#6b7280">等依赖 ${t.deps.filter(d=>byId[d].status!=='done').length} 项</text>`;
+    else if(v.pct){ g += `<rect x="${x+10}" y="${y+44}" width="${NW-20}" height="3" rx="1.5" fill="#2a2f39"/><rect x="${x+10}" y="${y+44}" width="${(NW-20)*v.pct.p/100}" height="3" rx="1.5" fill="${c}"/>`; }
+    // 会话圆点：被接替、已归档的画淡色
+    t.sess.slice(-3).forEach((k,i)=>{ const s=S[k]; const sc=SSTATE[s.status][1].replace('var(--accent)','#6f8cff').replace('var(--wait)','#8b93a1').replace('var(--warn)','#e8b04a').replace('var(--danger)','#ef6b5f');
+      g += `<circle cx="${x+NW-11-i*9}" cy="${y+30}" r="4.5" fill="${sc}" fill-opacity="${s.life==='active'?.9:.3}" stroke="${fill}" stroke-width="1.5"/>`; });
+    if(v.prob==='需要你'||v.prob==='在等你') g += `<circle cx="${x+NW-2}" cy="${y+2}" r="7" fill="${c}" stroke="#13161b" stroke-width="2"/><text x="${x+NW-2}" y="${y+5.5}" font-size="10" font-weight="700" fill="#1a1205" text-anchor="middle">!</text>`;
+    if(t.waitedBy.length){ const lbl=`${t.waitedBy.length} 个任务在等它`, w=lbl.length*9+4;
+      g += `<rect x="${x+NW-w+4}" y="${y-9}" width="${w}" height="15" rx="3" fill="#3a2c12" stroke="#e8b04a"/><text x="${x+NW+4-w/2}" y="${y+2}" font-size="10" font-weight="700" fill="#e8b04a" text-anchor="middle">${lbl}</text>`; }
+    g += `</g>`; nodes += g;
+  });
+  document.getElementById('graph').innerHTML = `<svg width="${GW*scale}" height="${GH*scale}" viewBox="0 0 ${GW} ${GH}" xmlns="http://www.w3.org/2000/svg" style="font-family:inherit">
+    <defs>
+      <marker id="arN" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#7a8496"/></marker>
+      <marker id="arH" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#c3cbd9"/></marker>
+      <marker id="arW" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#e8b04a"/></marker>
+    </defs>${edges}${waits}${nodes}</svg>`;
+  document.querySelectorAll('#graph .node').forEach(n=>n.addEventListener('click',()=>select(n.dataset.id)));
+}
+
+const RANK = t => { const v=view(t); return v.prob?0 : ['doing','verifying','reviewing'].includes(t.status)?1 : t.status==='waiting'?2 : t.status==='todo'?3 : 4; };
+function renderFree(){
+  const fr = T.filter(t=>t.free).sort((a,b)=>RANK(a)-RANK(b));
+  document.getElementById('free').innerHTML = fr.map(t=>{ const v=view(t), s=activeSess(t)[0];
+    return `<div class="fn${t.id===selected?' sel':''}" data-id="${t.id}" data-tone="${v.lt==='danger'||v.lt==='warn'?v.lt:v.tone}">
+      <div style="display:flex;gap:6px;align-items:center"><span class="nm ellipsis" style="flex:1">${t.name}</span>${chip(v.label,v.tone)}</div>
+      <div class="ln ${lnCls[v.lt]||'ln-run'}">${v.line||''}</div>
+      ${v.pct?`<div style="display:flex;align-items:center;gap:6px;margin-top:5px;font-size:10.5px;color:var(--faint)"><span class="pbar"><span style="width:${v.pct.p}%;background:${TONE_C[v.tone]}"></span></span>工作项 ${v.pct.d}/${v.pct.n}</div>`:''}
+    </div>`; }).join('');
+  document.querySelectorAll('#free .fn').forEach(n=>n.addEventListener('click',()=>select(n.dataset.id)));
+}
+
+/* ---------- 列表视图（窄窗口和手机默认） ---------- */
+function renderList(){
+  const layers=[...new Set(G.map(t=>t.layer))]; let h='';
+  const row = t=>{ const v=view(t);
+    const deps=t.deps.map(d=>byId[d].name+(byId[d].status==='done'?' ✓':''));
+    return `<div class="lrow${t.id===selected?' sel':''}" data-id="${t.id}">
+      <div class="r1"><span class="n ellipsis">${t.name}</span>${t.waitedBy.length?`<span class="waitn">${t.waitedBy.length} 个任务在等它</span>`:''}${chip(v.label,v.tone)}</div>
+      ${v.line?`<div class="r2 ${lnCls[v.lt]}">${v.line}</div>`:''}
+      <div class="r3">${deps.length?`<span>依赖 ${deps.join('、')}</span>`:''}${v.pct?`<span>工作项 ${v.pct.d}/${v.pct.n}</span>`:''}<span>${t.sess.length?t.sess.length+' 个会话':'还没有会话'}</span></div>
+    </div>`; };
+  layers.forEach(L=>{ const ts=G.filter(t=>t.layer===L);
+    h+=`<div class="lgrp"><span>第 ${L+1} 批</span><span>${ts.length>1?'可并行 '+ts.length+' 项':'1 项'}</span></div>` + ts.map(row).join(''); });
+  h+=`<div class="lgrp"><span>没有依赖的任务</span><span>${T.filter(t=>t.free).length} 项</span></div>` + T.filter(t=>t.free).sort((a,b)=>RANK(a)-RANK(b)).map(row).join('');
+  const el=document.getElementById('listv'); el.innerHTML=h;
+  el.querySelectorAll('.lrow').forEach(r=>r.addEventListener('click',()=>select(r.dataset.id)));
+}
+
+/* ---------- 子会话卡片 ---------- */
+const ICON_HOST=`<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5 14h6"/></svg>`;
+const ICON_MODEL=`<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.5v7M4.5 8h7"/></svg>`;
+const SMART=500000;
+function ctxEl(c){
+  if(c.src==='unknown') return `<div class="ctx"><span style="flex:none">上下文</span><span class="faint">上下文未知：这个 Provider 不报告用量</span></div>`;
+  const scaleMax = c.max || 1000000, p = Math.min(100, c.used/scaleMax*100), mk = Math.min(100, SMART/scaleMax*100);
+  const near = c.used>=SMART || (c.max && c.used/c.max>=0.8);
+  const col = near ? 'var(--warn)' : '#6f8cff';
+  const txt = c.max ? `${fmtK(c.used)} / ${fmtK(c.max)} · ${Math.round(c.used/c.max*100)}%` : `${fmtK(c.used)} · 最近一次请求输入`;
+  return `<div class="ctx" title="来源：${c.src==='provider'?'Provider 报告的窗口用量':'Codex 最近一次请求的输入，没有窗口上限'}；金线是 smart zone 阈值 500K">
+    <span style="flex:none">上下文</span><span class="pbar"><span style="width:${p}%;background:${col}"></span>${mk<100?`<i style="left:${mk}%"></i>`:''}</span><span class="v" style="color:${near?'var(--warn)':'inherit'}">${txt}</span></div>`;
+}
+function sessCard(k, ticketId){
+  const s=S[k], ss=SSTATE[s.status], faded=s.life!=='active';
+  const d=s.todos.filter(x=>x[1]==='d').length, n=s.todos.filter(x=>x[1]!=='x').length;
+  const shown = faded ? [] : s.todos.slice(0,7);
+  const mark = {d:'<span class="m" style="color:var(--ok)">✓</span>',p:'<span class="m" style="color:var(--accent)">◐</span>',o:'<span class="m" style="color:#4a505c">○</span>',x:'<span class="m">–</span>'};
+  const sKey = {d:'done',p:'in_progress',o:'pending',x:'cancelled'};
+  const life = s.life==='replaced' ? `<span class="st" data-tone="faint">已被接替 → ${S[s.replacedBy].name}</span>` : s.life==='archived' ? `<span class="st" data-tone="faint">已归档</span>` : '';
+  const near = s.ctx.src!=='unknown' && s.ctx.used>=SMART;
+  return `<div class="sess${faded?' faded':''}">
+    <div class="l1"><i class="dot ${s.status==='running'?'pulse':''}" style="background:${ss[1]}"></i>
+      <span class="nm ellipsis">${s.name}</span>${life}<span class="faint" style="font-size:11px;flex:none">${s.ago}</span></div>
+    <div class="l2"><span>${ROLE[s.role]}</span><span>${ICON_MODEL}${s.model}</span><span>${ICON_HOST}${s.host}</span><span style="color:${ss[1]}">${s.ask?(s.ask.kind==='permission'?'等待审批':'等待回答'):ss[0]}</span></div>
+    <div class="now"><em>${s.status==='running'?'现在在做':'最后回复'}</em>${s.now}</div>
+    ${faded?'':`<div class="blk">
+      <div class="todo-h">工作项 ${d}/${n}<span class="pbar"><span style="width:${n?d/n*100:0}%;background:${d===n?'var(--ok)':'var(--accent)'}"></span></span>${s.other?`<span class="faint" style="flex:none">另有 ${s.other} 项属于其他任务</span>`:''}</div>
+      <ul class="todos">${shown.map(x=>`<li data-s="${sKey[x[1]]}">${mark[x[1]]}<span>${x[0]}${x[1]==='p'?'（进行中）':''}</span></li>`).join('')}</ul>
+    </div>
+    <div class="blk">${ctxEl(s.ctx)}</div>`}
+    ${!faded&&near?`<div class="hint"><span style="flex:1">上下文接近 smart zone：建议在阶段边界交接，已通知主会话</span></div>`:''}
+    ${s.loop&&s.loop.level!=='none'?`<div class="hint${s.loop.level==='looping'?' danger':''}"><span style="flex:1">${s.loop.level==='looping'?'兜圈子':'疑似兜圈子'}：${s.loop.problem}</span><span class="faint" style="font-size:10.5px">插件按失败记录判断</span></div>`:''}
+    ${s.ask?`<div class="hint${s.ask.kind==='permission'?' danger':''}"><span style="flex:1">${s.ask.kind==='permission'?'需要你：':'在等你：'}${s.ask.text}</span><button class="sbtn ${s.ask.kind==='permission'?'dng':'pri'}">${s.ask.kind==='permission'?'去审批':'去回答'}</button></div>`:''}
+    <div class="l4"><span style="margin-left:auto;display:flex;gap:6px"><button class="sbtn">打开会话</button></span></div>
+  </div>`;
+}
+
+/* ---------- 任务详情 ---------- */
+const ACC = { not_started:['未开始','todo'], recording:['录制中','accent'], pending_review:['待审阅','accent'], returned:['退回','warn'], passed:['通过','done'], interrupted:['中断','warn'] };
+function renderDetail(){
+  const t=byId[selected], v=view(t);
+  const depChip = id=>{ const o=byId[id], ov=view(o); return `<span class="dep" data-id="${id}">${o.name} ${o.status==='done'?'<span style="color:var(--ok)">✓</span>':`<span style="color:${TONE_C[ov.tone]}">· ${ov.label}</span>`}</span>`; };
+  const kv = [
+    ['依赖', t.deps.length?t.deps.map(depChip).join(''):'<span class="faint">没有依赖</span>'],
+    ['解锁', t.next.length?t.next.map(depChip).join(''):'<span class="faint">没有后续任务</span>'],
+  ];
+  if(t.waitOn) kv.push(['它在等', t.waitOn.map(depChip).join('')]);
+  if(t.waitedBy.length) kv.push(['在等它', t.waitedBy.map(depChip).join('') + `<span class="waitn">${t.waitedBy.length} 个任务在等它</span>`]);
+  kv.push(['合并请求', t.pr?`<span>${t.pr}</span> <a href="#" style="color:#9db8ff;font-size:11.5px">打开</a>`:'<span class="faint">还没有合并请求</span>']);
+  let acc='';
+  if(t.acc){ const a=ACC[t.acc.status], last=t.acc.rounds[t.acc.rounds.length-1], ret=t.acc.rounds.filter(r=>r.result==='returned').pop();
+    acc = `<div class="sec"><span>验收录屏</span><span>主会话登记</span></div><div class="acc">
+      <div class="row">${chip(a[0],a[1])}<span class="muted">${last?'第 '+last.n+' 轮':'未记录轮次'}</span></div>
+      ${ret?`<div class="rsn">最近一次退回：${ret.reason}</div>`:''}</div>`; }
+  // 会话按开始时间排列，中间画交接
+  let sess='';
+  if(t.sess.length){ t.sess.forEach((k,i)=>{ if(i){ const h=(t.hand||[]).find(x=>x.to===k); if(h) sess+=`<div class="hand"><b>${h.kind}</b>${h.note}</div>`; else sess+='<div style="height:8px"></div>'; } sess+=sessCard(k,t.id); }); }
+  else sess = `<div class="empty">还没有子会话。前置任务完成后，由主会话派发。</div>`;
+  document.getElementById('drawer').innerHTML = `
+    <div class="dr-h"><span class="t">${t.name}</span>${chip(v.label,v.tone)}<span class="x">任务详情</span></div>
+    <div class="dr-b">
+      <div style="font-size:12.5px;color:#cfd3d9">${t.desc}</div>
+      ${v.line?`<div class="why ${lnCls[v.lt]}" style="font-weight:600">${v.line}</div>`:''}
+      <div class="why"><span class="src ${t.src==='root'?'root':''}">${t.src==='root'?'主会话登记':'插件推导'}</span><span class="muted">${t.why}</span></div>
+      ${v.pct?`<div style="display:flex;align-items:center;gap:8px;margin-top:8px"><span class="faint" style="font-size:12px;width:52px">实现进度</span><span class="pbar" style="height:5px"><span style="width:${v.pct.p}%;background:${TONE_C[v.tone]}"></span></span><span style="font-size:12px;font-weight:600">${v.pct.p}%</span><span class="faint" style="font-size:11px">${v.pct.d}/${v.pct.n} 工作项</span></div>`:''}
+      <div class="kv">${kv.map(([k,val])=>`<span class="k">${k}</span><span>${val}</span>`).join('')}</div>
+      ${acc}
+      <div class="sec"><span>负责的子会话</span><span>${t.sess.length} 个 · 按开始时间</span></div>
+      ${sess}
+    </div>`;
+  document.querySelectorAll('#drawer .dep').forEach(e=>e.addEventListener('click',()=>select(e.dataset.id)));
+}
+
+function select(id){ selected=id; renderGraph(); renderFree(); renderList(); renderDetail(); }
+
+/* ---------- 其他区块 ---------- */
+document.getElementById('unlinked').innerHTML = UNLINKED.map(k=>sessCard(k)).join('') +
+  `<div style="display:flex;justify-content:flex-end"><button class="sbtn">请主会话补关联</button></div>`;
+const EVC = { bad:'var(--danger)', good:'var(--ok)', info:'var(--accent)' };
+document.getElementById('events').innerHTML = EVENTS.map(e=>`<div class="ev"><span class="tm num">${e[0]}</span><i class="dt" style="background:${EVC[e[1]]}"></i><span>${e[2]}</span></div>`).join('');
+
+/* ---------- 多需求总览 ---------- */
+const FLEET = [
+  {col:'doing',name:'酒店比价改造',stage:'build',st:{confirm:'done',proto:'done',dispatch:'done',build:'active',test:'active'},tickets:14,done:2,impl:null,you:'需要你 1 · 在等你 1',tone:'danger',acc:'验收：退回 1',host:'Mac mini',ago:'12 秒前',self:true,
+   line:['danger','需要你：批准历史价格迁移会话对预发库执行写入']},
+  {col:'doing',name:'机票退改规则同步',stage:'accept',st:{confirm:'done',proto:'done',dispatch:'done',build:'done',test:'done',release:'done',accept:'active'},tickets:9,done:6,impl:92,you:'',tone:'',acc:'验收：录制中 2 · 最高第 2 轮',host:'Mac mini',ago:'20 秒前',
+   line:['run','联调验收：两台主机录屏进行中']},
+  {col:'doing',name:'额度面板修复',stage:'review',st:{confirm:'done',proto:'skipped',dispatch:'done',build:'done',test:'done',release:'done',accept:'done',review:'active'},tickets:4,done:3,impl:100,you:'',tone:'',acc:'验收：通过 1',host:'MacBook',ago:'31 秒前',
+   line:['wait','等评审：独立代码评审会话在核对']},
+  {col:'todo',name:'门票库存同步改造',stage:'proto',st:{confirm:'done',proto:'active'},tickets:0,done:0,impl:null,you:'在等你 1',tone:'warn',acc:'',host:'Mac mini',ago:'1 分钟前',
+   line:['warn','在等你：确认原型稿第二版']},
+  {col:'todo',name:'酒店图片审核',stage:'confirm',st:{confirm:'active'},tickets:0,done:0,impl:null,you:'',tone:'todo',acc:'',host:'Mac mini',ago:'5 分钟前',
+   line:['todo','需求确认中，还没有登记任务']},
+  {col:'done',name:'订单导出提速',stage:'close',st:Object.fromEntries(STAGES.map(([k])=>[k,'done'])),tickets:6,done:6,impl:100,you:'',tone:'',acc:'验收：通过 3',host:'Mac mini',ago:'3 天前',
+   line:['ok','收尾完成，用时 2 天 6 小时']},
+];
+(function fleet(){
+  const cols = [['todo','TODO','阶段在需求确认、原型、工单分发，且没有完成任务'],['doing','进行中','卡点在前'],['done','DONE','收尾完成']];
+  const card = f=>`<div class="nc" data-tone="${f.tone}">
+    <div class="t1"><b class="ellipsis">${f.name}</b>${f.you?`<span class="st" data-tone="${f.tone==='danger'?'danger':'warn'}">${f.you}</span>`:''}</div>
+    <div class="strip">${STAGES.map(([k])=>`<i data-st="${f.st[k]||'pending'}" title="${STAGES.find(s=>s[0]===k)[1]}"></i>`).join('')}</div>
+    <div class="meta"><span>阶段：<b style="color:var(--text)">${STAGES.find(s=>s[0]===f.stage)[1]}</b></span><span>任务 ${f.done}/${f.tickets}</span>${f.impl!=null?`<span>实现 ${f.impl}%</span>`:''}${f.acc?`<span>${f.acc}</span>`:''}<span>${f.host} · ${f.ago}</span></div>
+    <div class="pl ${({danger:'ln-danger',warn:'ln-warn',wait:'ln-wait',run:'ln-run',todo:'ln-todo',ok:'muted'})[f.line[0]]}">${f.line[1]}</div>
+  </div>`;
+  document.getElementById('fleet').innerHTML = cols.map(([k,l,hint])=>`<div class="fl-col ${k}"><h3>${l}<span class="faint" style="font-weight:400">${hint}</span></h3><div class="cards">${FLEET.filter(f=>f.col===k).map(card).join('')}</div></div>`).join('');
+  document.getElementById('fleetBadges').innerHTML = `<span class="badge" style="border-color:#6b2a24;background:var(--danger-soft)"><i class="dot" style="background:var(--danger)"></i>需要你 <b>1</b></span><span class="badge"><i class="dot" style="background:var(--warn)"></i>在等你 <b>2</b></span><span class="badge"><i class="dot pulse" style="background:var(--accent)"></i>进行中 <b>3</b></span>`;
+})();
+
+/* ---------- 交互 ---------- */
+const vG=document.getElementById('vGraph'), vL=document.getElementById('vList');
+vG.onclick=()=>{vG.classList.add('on');vL.classList.remove('on');document.getElementById('graphWrap').style.display='';document.getElementById('listv').style.display='none';document.getElementById('zoomBox').style.visibility='visible';};
+vL.onclick=()=>{vL.classList.add('on');vG.classList.remove('on');document.getElementById('graphWrap').style.display='none';document.getElementById('listv').style.display='block';document.getElementById('zoomBox').style.visibility='hidden';};
+document.getElementById('zIn').onclick=()=>{scale=Math.min(1.6,+(scale+0.15).toFixed(2));renderGraph();};
+document.getElementById('zOut').onclick=()=>{scale=Math.max(0.6,+(scale-0.15).toFixed(2));renderGraph();};
+function fitWidth(){const w=document.getElementById('graph').clientWidth-12;scale=Math.max(0.6,w/GW);renderGraph();}
+document.getElementById('zFit').onclick=fitWidth;
+
+// 拖动调整右侧栏宽度；窄于 360 时切到列表视图（同手机）
+(function(){
+  const grip=document.getElementById('grip'), win=document.getElementById('win');
+  let sx=0, sw=0;
+  grip.addEventListener('mousedown',e=>{sx=e.clientX;sw=document.getElementById('ex').offsetWidth;grip.classList.add('drag');document.body.style.cursor='col-resize';e.preventDefault();
+    const mv=ev=>{const w=Math.min(660,Math.max(320,sw+(sx-ev.clientX)));win.style.setProperty('--ex-w',w+'px'); if(w<360) vL.onclick();};
+    const up=()=>{grip.classList.remove('drag');document.body.style.cursor='';removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
+    addEventListener('mousemove',mv);addEventListener('mouseup',up);});
+})();
+
+select('backend');
+if(location.search.indexOf('tall')>=0){
+  document.getElementById('win').style.height='1900px';
+  document.getElementById('graph').style.height=(GH+8)+'px';
+  document.querySelectorAll('details.box').forEach(d=>d.open=true);
+}
+</script>
+</body>
+</html>

@@ -45,3 +45,19 @@ GIF 生成需要 Python Pillow 和 macOS 的黑体字体。验收脚本以当前
 类型检查与预览构建通过。专项浏览器回归四项通过：胶囊进入全局页面、按会话分组、另一会话只显示自己的两个订阅、弹出层仅有一份。证据是 `out/hook-fix-results.json`、`out/hook-fix-session-grouping.png`、`out/hook-fix-second-session.png`。这些证据使用夹具，不覆盖之前的八十四项报告。
 
 Mac Mini 已通过 `plugin reload` 热更新；原生 Paseo 中从胶囊进入全局页已成功显示真实订阅。用户报告的左上角重复弹层，在热更新前后均未复现，原因尚未确认。双会话夹具检查不能代替原生多标签页验证，因此重复弹层仍保留跟踪。
+
+## 任务概览面板
+
+`task-overview.html` 只渲染右侧栏「任务概览」面板，数据来自 `tests/ui/task-overview-scene.ts`（经推导核心生成的视图，内容对齐 `mockups/task-overview-sidebar-v2.html`）。`npm run build` 同时生成 `dist/task-overview.html`，不需要本地服务，直接用 `file://` 打开。
+
+查询参数：`theme=light|dark`、`width=<面板宽度>`、`compact=1`（手机布局）、`scene=nomain`（非主会话工作区的空状态）、`select=<工单键>`（预选任务）、`part=<段号>`（只显示第几段，每段 700 像素，用于分段截图）。
+
+截图用无头浏览器，例如：
+
+```sh
+"<浏览器可执行文件>" --headless=new --disable-gpu --no-first-run --user-data-dir=<临时目录> \
+  --window-size=420,2460 --hide-scrollbars --force-device-scale-factor=2 --virtual-time-budget=4000 \
+  --screenshot=<输出 png> "file://<本目录>/dist/task-overview.html?theme=dark&width=420"
+```
+
+预览是假宿主，不能代替真实 Paseo 中的右侧栏验收。

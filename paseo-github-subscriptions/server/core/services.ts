@@ -13,6 +13,9 @@ import type { SharedDaemon } from './daemon.ts';
 import type { ModuleHost } from './modules.ts';
 import type { EscalationRuntime } from '../modules/answer-escalation/runtime.ts';
 import type { QuietRuntime } from '../modules/answer-quiet-children/runtime.ts';
+import type { TaskOverviewSessionsService } from '../modules/task-overview-sessions/service.ts';
+import type { RegistryService } from '../modules/task-overview-registry/service.ts';
+import type { TaskOverviewAlertsService } from '../modules/task-overview-alerts/runtime.ts';
 
 const STALLED_CACHE_MS = STALLED_SCAN_INTERVAL_MS;
 
@@ -30,6 +33,12 @@ export class MainServices {
   presenceHosts: PresenceHosts | null = null;
   escalation: EscalationRuntime | null = null;
   quiet: QuietRuntime | null = null;
+  /** 任务概览的本机会话事实（模块 taskOverview.sessions）；模块未运行时为 null。 */
+  taskOverviewSessions: TaskOverviewSessionsService | null = null;
+  /** 任务概览需求登记（模块 taskOverview.registry）；模块未运行时为 null。告警模块用它监听视图、写告警记录。 */
+  taskOverviewRegistry: RegistryService | null = null;
+  /** 任务概览告警（模块 taskOverview.alerts）；模块未运行时为 null。待办汇总用它读「需要你」。 */
+  taskOverviewAlerts: TaskOverviewAlertsService | null = null;
   ownerOnlyKeywords: readonly string[] = DEFAULT_LOCAL_CONFIRM_KEYWORDS;
   stalledPaused = false;
   private stalled: StalledRuntime | null = null;

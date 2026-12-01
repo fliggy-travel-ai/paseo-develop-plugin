@@ -150,5 +150,26 @@
   },
   "cloudSession": {
     "offlineMinutes": 120
+  },
+  "taskOverviewSessions": {
+    "maxSubscriptions": 60
+  },
+  "taskOverview": {
+    "stuckMinutes": 15,
+    "smartZoneTokens": 500000,
+    "contextWindowFraction": 0.8,
+    "unknownReviewMinutes": 45,
+    "loopFailedCalls": 3,
+    "loopCompactions": 2,
+    "loopCompactionWindowMinutes": 30,
+    "activePollSeconds": 10,
+    "idlePollSeconds": 60,
+    "prPollMinutes": 5,
+    "prMinRateRemaining": 500,
+    "remoteTimeoutMs": 5000,
+    "retentionDays": 14,
+    "alertContext": true,
+    "alertStuck": true,
+    "needYouSpeech": true
   }
 }

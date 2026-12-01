@@ -1791,3 +1791,45 @@ test('1808 自动模式：任一主机识别到设备即在线，其余情况一
     assert.ok(!observed.includes('srv_macbook'), '离线主机不发起跨主机读取');
   } finally { await runtime.stop(); }
 });
+
+test('外部提醒播报（任务概览「需要你」）：只在在线时播报，播报后进入冷却，暂停时不播', async () => {
+  const texts: string[] = [];
+  let now = Date.now();
+  const setup = await fixture({ speak: async (_host, _id, text) => { texts.push(text); return { played: true }; } }, () => now);
+  try {
+    assert.equal((await setup.runtime.announce('task-overview:2643:k1', '任务概览')).played, false, '默认不在线');
+    await setup.runtime.configure({ ...setup.runtime.snapshot().settings, mode: 'online' });
+    const first = await setup.runtime.announce('task-overview:2643:k1', '任务概览');
+    assert.deepEqual(first, { played: true, unknown: false, reason: null });
+    assert.deepEqual(texts, ['注意，任务概览，有一项需要你处理。']);
+    assert.equal((await setup.runtime.announce('task-overview:2643:k2', '任务概览')).reason, '语音冷却中');
+    now += 180_001;
+    await setup.runtime.configure({ ...setup.runtime.snapshot().settings, paused: true });
+    assert.equal((await setup.runtime.announce('task-overview:2643:k2', '任务概览')).played, false);
+    assert.equal(texts.length, 1);
+  } finally { await setup.close(); }
+});
+
+test('外部提醒播报：没收到回执时返回 unknown 并按提问的做法进入失败冷却；播放失败也进入冷却', async () => {
+  let mode: 'throw' | 'fail' | 'ok' = 'throw';
+  let attempts = 0;
+  let now = Date.now();
+  const setup = await fixture({ speak: async () => { attempts++; if (mode === 'throw') throw new Error('来源主机离线'); return mode === 'fail' ? { played: false, detail: '播放器忙' } : { played: true }; } }, () => now);
+  try {
+    await setup.runtime.configure({ ...setup.runtime.snapshot().settings, mode: 'online' });
+    const unknown = await setup.runtime.announce('task-overview:2643:k1', '任务概览');
+    assert.equal(unknown.played, false);
+    assert.equal(unknown.unknown, true);
+    assert.equal((await setup.runtime.announce('task-overview:2643:k1', '任务概览')).reason, '语音冷却中');
+    assert.equal(attempts, 1);
+    now += 180_001;
+    mode = 'fail';
+    const failed = await setup.runtime.announce('task-overview:2643:k2', '任务概览');
+    assert.deepEqual([failed.played, failed.unknown], [false, false]);
+    assert.equal((await setup.runtime.announce('task-overview:2643:k2', '任务概览')).reason, '语音冷却中');
+    now += 180_001;
+    mode = 'ok';
+    assert.equal((await setup.runtime.announce('task-overview:2643:k2', '任务概览')).played, true);
+    assert.equal(attempts, 3);
+  } finally { await setup.close(); }
+});

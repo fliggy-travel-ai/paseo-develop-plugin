@@ -64,6 +64,9 @@ export const todoModule: Module = {
         }
         return (await services.readyPresence()).answer(input);
       },
+      async needYou() {
+        return services.taskOverviewAlerts?.needYou() ?? [];
+      },
       async ackEscalation({ id }) {
         if (!services.escalation) return { ok: false };
         return { ok: services.escalation.acknowledge(id) };
