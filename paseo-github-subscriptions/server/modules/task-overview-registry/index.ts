@@ -115,6 +115,8 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
       log,
     }, thresholdsOf(config));
 
+    main.taskOverviewRegistry = service;
+
     // 界面与复盘 RPC
     server.handle(taskOverviewView, async ({ workspaceId }) => service.view(workspaceId));
     server.handle(taskOverviewWatch, async ({ workspaceId }, { push, signal }) => {
@@ -206,6 +208,7 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
       clearInterval(idleTimer);
       clearInterval(prTimer);
       removeOpen();
+      if (main.taskOverviewRegistry === service) main.taskOverviewRegistry = null;
       await Promise.allSettled([...pending]);
       await service.stop();
     };

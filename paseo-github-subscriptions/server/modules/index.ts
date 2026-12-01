@@ -23,6 +23,7 @@ import { hostDiskModule } from './ops-host-disk/index.ts';
 import { workspaceStatusModule } from './workspace-status/index.ts';
 import { taskOverviewSessionsModule } from './task-overview-sessions/index.ts';
 import { taskOverviewRegistryModule } from './task-overview-registry/index.ts';
+import { taskOverviewAlertsModule } from './task-overview-alerts/index.ts';
 
 /**
  * 全部模块，按注册顺序排列（与整合前一致：云端会话最先注册）。
@@ -53,4 +54,5 @@ export const MODULES: readonly Module<any>[] = [
   workspaceStatusModule,
   taskOverviewSessionsModule,
   taskOverviewRegistryModule,
+  taskOverviewAlertsModule,
 ];

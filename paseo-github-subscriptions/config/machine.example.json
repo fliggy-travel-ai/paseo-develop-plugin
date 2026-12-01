@@ -166,6 +166,9 @@
     "idlePollSeconds": 60,
     "prPollMinutes": 5,
     "prMinRateRemaining": 500,
-    "remoteTimeoutMs": 5000
+    "remoteTimeoutMs": 5000,
+    "alertContext": true,
+    "alertStuck": true,
+    "needYouSpeech": true
   }
 }

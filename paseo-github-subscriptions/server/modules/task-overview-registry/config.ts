@@ -17,6 +17,12 @@ export const TaskOverviewSectionSchema = TaskOverviewThresholdsSchema.extend({
   prMinRateRemaining: z.number().int().min(0).default(500),
   /** 读另一台主机会话事实的超时（毫秒）。 */
   remoteTimeoutMs: z.number().int().min(1000).max(30_000).default(5000),
+  /** 告警模块：子会话上下文达到阈值、或上下文未知且运行超过 `unknownReviewMinutes` 时，给主会话发一次消息。 */
+  alertContext: z.boolean().default(true),
+  /** 告警模块：子会话卡住（运行中超过 `stuckMinutes` 没有活动）时，给主会话发一次消息。 */
+  alertStuck: z.boolean().default(true),
+  /** 告警模块：主会话登记的「需要你」进入人工待办后，用问答模块的语音提醒播报一次。 */
+  needYouSpeech: z.boolean().default(true),
 }).strict();
 export type TaskOverviewSection = z.infer<typeof TaskOverviewSectionSchema>;
 export const TASK_OVERVIEW_SECTION_DEFAULT: TaskOverviewSection = TaskOverviewSectionSchema.parse({});

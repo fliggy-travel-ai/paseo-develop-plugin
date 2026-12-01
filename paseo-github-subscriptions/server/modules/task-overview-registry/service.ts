@@ -38,6 +38,9 @@ export interface RegistryPorts {
 export interface ToolReply { text: string; isError?: boolean }
 
 type Push = (view: TaskOverviewView) => Promise<void> | void;
+/** 每次推导出视图后通知（告警模块用）。`file` 是写完事件后的需求文件。 */
+export type ViewListener = (event: { need: string; file: TaskOverviewNeedFile; view: TaskOverviewView }) => void;
+type AlertRecords = TaskOverviewNeedFile['alerts'];
 interface Watcher { push: Push; last: string | null }
 
 /** 比较视图是否变化时去掉每次都会变的采集时间。 */
@@ -58,6 +61,7 @@ export class RegistryService {
   private readonly builds = new Map<string, Promise<TaskOverviewView>>();
   private readonly watchers = new Map<string, Set<Watcher>>();
   private readonly tasks = new Set<Promise<unknown>>();
+  private readonly viewListeners = new Set<ViewListener>();
   private stopped = false;
 
   constructor(store: NeedStore, ports: RegistryPorts, thresholds: TaskOverviewThresholds) {
@@ -160,7 +164,32 @@ export class RegistryService {
         if (!this.stopped) this.ports.log(`任务概览事件写入失败（需求 ${need}）：${summarizeError(error)}`);
       }
     }
+    if (!this.stopped) {
+      const latest = this.store.cached(need) ?? file;
+      for (const listener of this.viewListeners) {
+        try { listener({ need, file: latest, view }); } catch (error) { this.ports.log(`任务概览视图监听出错：${summarizeError(error)}`); }
+      }
+    }
     return view;
+  }
+
+  /** 监听每次推导出的视图。返回撤销函数。 */
+  onView(listener: ViewListener): () => void {
+    this.viewListeners.add(listener);
+    return () => { this.viewListeners.delete(listener); };
+  }
+
+  /**
+   * 改写需求文件的 `alerts`（告警模块的已发送记录）。不改 `revision`；结果与原值相同时不写盘。
+   * 需求文件不存在或损坏时抛错，调用方不要当作已记录。
+   */
+  async writeAlerts(need: string, change: (alerts: AlertRecords) => AlertRecords): Promise<AlertRecords> {
+    return this.store.mutate(need, current => {
+      if (!current) throw new Error(`需求 ${need} 没有登记`);
+      const next = change({ ...current.alerts });
+      if (JSON.stringify(next) === JSON.stringify(current.alerts)) return { file: null, result: current.alerts };
+      return { file: { ...current, alerts: next }, result: next };
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -362,6 +391,7 @@ export class RegistryService {
   async stop(): Promise<void> {
     this.stopped = true;
     this.watchers.clear();
+    this.viewListeners.clear();
     await Promise.allSettled([...this.tasks]);
     await this.store.stop();
   }

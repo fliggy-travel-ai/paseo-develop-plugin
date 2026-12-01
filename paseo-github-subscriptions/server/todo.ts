@@ -28,15 +28,28 @@ export interface TodoPort {
   remoteAct(hostId: string, input: TodoActionInput): Promise<TodoActionOutput>;
   answerQuestion(input: QuestionAnswer): Promise<unknown>;
   ackEscalation?(input: { id: string; agentId?: string }): Promise<unknown>;
+  /** 任务概览中主会话登记、仍未解除的「需要你」（模块 taskOverview.alerts）。权限请求和提问不在这里，避免重复。 */
+  needYou?(): Promise<NeedYouTodo[]>;
+}
+
+export interface NeedYouTodo {
+  need: string;
+  needTitle: string;
+  key: string;
+  text: string;
+  ticketTitle: string | null;
+  at: string;
+  mainAgentId: string;
 }
 
 const TYPE_ORDER: Record<TodoType, number> = {
   ask: 0,
   native: 1,
-  esc: 2,
-  web: 3,
-  stall: 4,
-  read: 5,
+  need: 2,
+  esc: 3,
+  web: 4,
+  stall: 5,
+  read: 6,
 };
 
 const NATIVE_QUESTION_TEXT_MAX_LEN = 120;
@@ -140,13 +153,14 @@ export class TodoRuntime {
   async local(): Promise<TodoLocalSnapshot> {
     const nowMs = this.now();
     const self = await this.port.selfHost();
-    const [presence, browser, stalled, escalation, quiet, accountsNeedingAttention] = await Promise.all([
+    const [presence, browser, stalled, escalation, quiet, accountsNeedingAttention, needYou] = await Promise.all([
       this.port.presence().catch(() => null),
       this.port.browser().catch(() => null),
       this.port.stalled().catch(() => null),
       (this.port.escalation?.() ?? Promise.resolve(null)).catch(() => null),
       (this.port.quiet?.() ?? Promise.resolve(null)).catch(() => null),
       (this.port.accountsNeedingAttention?.() ?? Promise.resolve(0)).catch(() => 0),
+      (this.port.needYou?.() ?? Promise.resolve([] as NeedYouTodo[])).catch(() => [] as NeedYouTodo[]),
     ]);
 
     const items: TodoItem[] = [];
@@ -333,6 +347,23 @@ export class TodoRuntime {
         ageText: formatAge('无活动', s.since, nowMs),
         text: s.lastMessage || s.messageError || '主会话没有运行中的轮次，也没有定时唤醒。',
         agentId: s.agentId,
+      });
+    }
+
+    // 5. 任务概览「需要你」（主会话登记的卡点，来自 taskOverview.alerts；卡点解除后不再出现）
+    for (const entry of needYou) {
+      items.push({
+        id: `need:${self.id}:${entry.need}:${entry.key}`,
+        type: 'need',
+        label: '需要你',
+        hostId: self.id,
+        hostName: self.name,
+        sourceLabel: `任务概览 · ${self.name}`,
+        sessionTitle: `${entry.need} ${entry.needTitle}`,
+        at: entry.at,
+        ageText: formatAge('已等', entry.at, nowMs),
+        text: entry.ticketTitle ? `${entry.text}（${entry.ticketTitle}）` : entry.text,
+        agentId: entry.mainAgentId,
       });
     }
 
