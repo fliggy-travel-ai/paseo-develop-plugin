@@ -1,4 +1,4 @@
-// 复制自 Paseo 0.17.1 内置插件 antigravity-provider/server/tool-calls.ts（应用包
+// 复制自 Paseo 0.18.2 内置插件 antigravity-provider/server/tool-calls.ts（应用包
 // /Applications/Paseo.app/Contents/Resources/builtin-plugins/antigravity-provider/）。
 // 与源文件逐行一致，只有两处差别：导入路径按本插件惯例加 .ts 后缀；本注释头。
 // 同步时以源文件为准重抄，再改导入路径。
