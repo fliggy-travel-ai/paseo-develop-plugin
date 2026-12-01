@@ -61,3 +61,7 @@ function ModalContent({ children }: { children?: ReactNode }) {
 }
 
 export const Modal = Object.assign(ModalRoot, { Content: ModalContent });
+
+export function WorkspaceRowBadge({ label }: { icon?: unknown; label?: string; tone?: string; accessibilityLabel?: string }) {
+  return <Text>{label ?? ''}</Text>;
+}

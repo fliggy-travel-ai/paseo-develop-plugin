@@ -27,6 +27,8 @@ export interface RegistryPorts {
   now(): number;
   selfHostId(): Promise<string>;
   readRoles(): Promise<WorkspaceRoles>;
+  /** 工作区里是否有未归档、带 `role=main` 标签的会话。 */
+  hasMainSession(workspaceId: string): Promise<boolean>;
   workspaceTitle(workspaceId: string): Promise<string | null>;
   readSession(agentId: string): Promise<SessionInfo | null>;
   collect(file: TaskOverviewNeedFile): Promise<CollectedFacts>;
@@ -42,6 +44,8 @@ type Push = (view: TaskOverviewView) => Promise<void> | void;
 export type ViewListener = (event: { need: string; file: TaskOverviewNeedFile; view: TaskOverviewView }) => void;
 type AlertRecords = TaskOverviewNeedFile['alerts'];
 interface Watcher { push: Push; last: string | null }
+
+const NOT_REGISTERED_MESSAGE = '主会话还没有登记任务概览。主会话调用 task_overview_register 登记后，这里显示需求和工单。';
 
 /** 比较视图是否变化时去掉每次都会变的采集时间。 */
 const comparable = (view: TaskOverviewView) => JSON.stringify({ ...view, collectedAt: '', hosts: view.hosts.map(host => ({ ...host, collectedAt: null })) });
@@ -103,13 +107,21 @@ export class RegistryService {
     return this.byWorkspace.get(workspaceId) ?? null;
   }
 
+  /**
+   * 没有需求文件的工作区：有未归档、带 `role=main` 标签的会话，或者工作区已置顶（主会话独占置顶工作区），
+   * 都算主会话工作区，返回 `not-registered`；两者都不满足才返回 `no-main`。
+   */
   private async unregisteredView(workspaceId: string): Promise<TaskOverviewView> {
     const nowMs = this.ports.now();
+    let main: boolean;
+    try { main = await this.ports.hasMainSession(workspaceId); }
+    catch (error) { return emptyTaskOverviewView({ workspaceId, status: 'error', message: `无法读取工作区的会话：${summarizeError(error)}`, nowMs }); }
+    if (main) return emptyTaskOverviewView({ workspaceId, status: 'not-registered', message: NOT_REGISTERED_MESSAGE, nowMs });
     let roles: WorkspaceRoles;
     try { roles = await this.ports.readRoles(); }
     catch (error) { return emptyTaskOverviewView({ workspaceId, status: 'error', message: `无法确定工作区是否置顶：${summarizeError(error)}`, nowMs }); }
     return roles.pinned.has(workspaceId)
-      ? emptyTaskOverviewView({ workspaceId, status: 'not-registered', message: '主会话还没有登记任务概览。主会话调用 task_overview_register 登记后，这里显示需求和工单。', nowMs })
+      ? emptyTaskOverviewView({ workspaceId, status: 'not-registered', message: NOT_REGISTERED_MESSAGE, nowMs })
       : emptyTaskOverviewView({ workspaceId, status: 'no-main', message: '这个工作区没有主会话', nowMs });
   }
 
