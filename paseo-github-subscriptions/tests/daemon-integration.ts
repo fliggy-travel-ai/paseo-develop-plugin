@@ -179,8 +179,7 @@ try {
   await mkdir(join(harness.base, 'work-main'), { recursive: true });
   const mainWorkspace = await connection.paseo.workspaces.create({ source: { kind: 'directory', path: join(harness.base, 'work-main') }, title: '2643【开发中】任务概览联调' });
   const mainAgent = await mainWorkspace.agents.create({ config: { provider: 'notification-fixture/deterministic' }, title: '任务概览主会话', labels: { role: 'main', need: '2643' } });
-  // 主会话独占置顶工作区；服务端只把置顶工作区当作主会话工作区。
-  await mainWorkspace.setPinned(true);
+  // 主会话工作区没有置顶：服务端按 role=main 标签判定为主会话工作区。
   const overviewStore = createTaskOverviewStore({
     paseo: connection.paseo as never,
     rpc: ((contract: { name: string }, input: unknown) => rpc(contract.name, input)) as never,
@@ -201,11 +200,19 @@ try {
   assert.equal(views.other.status, 'no-main');
   assert.equal(views.main.attention.badge, 0);
   assert.equal(await overviewStore.markExplorerDefault(mainWorkspace.id, 'dev-integration-check'), true, '没有登记需求时服务端返回 already');
+  // 置顶、没有 role=main 会话的工作区也算主会话工作区。
+  await mkdir(join(harness.base, 'work-pinned'), { recursive: true });
+  const pinnedWorkspace = await connection.paseo.workspaces.create({ source: { kind: 'directory', path: join(harness.base, 'work-pinned') }, title: '置顶工作区' });
+  await pinnedWorkspace.setPinned(true);
+  const pinnedView = await waitFor(async () => {
+    const view = await rpc<{ status: string }>('task-overview.view', { workspaceId: pinnedWorkspace.id });
+    return view.status === 'not-registered' ? view : false;
+  }, '置顶工作区显示 not-registered');
   releaseMain();
   releaseOther();
   overviewStore.dispose();
-  record('任务概览界面：主会话工作区来自真实会话标签，未登记显示 not-registered，非主会话工作区显示 no-main，未登记时不自动打开右侧栏', {
-    mains: mains.size, main: views.main.status, other: views.other.status,
+  record('任务概览界面：主会话工作区来自真实会话标签；没有置顶但有 role=main 会话、或已置顶的工作区显示 not-registered，其他工作区显示 no-main；未登记时不自动打开右侧栏', {
+    mains: mains.size, main: views.main.status, pinned: pinnedView.status, other: views.other.status,
   });
 
   const pollAfterSubscribe = await pollNow();

@@ -51,6 +51,18 @@ async function listNeedAgents(client: AgentsClient, need: string, ids: readonly 
   return [...byId.values()];
 }
 
+/** 工作区里是否有未归档、带 `role=main` 标签的会话。复用共享守护进程连接。 */
+async function hasMainSession(client: AgentsClient, workspaceId: string): Promise<boolean> {
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const result = await client.fetchAgents({ includeBackground: true, filter: { labels: { role: 'main' }, includeArchived: false }, page: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) } });
+    if (result.entries.some(entry => entry.agent.workspaceId === workspaceId && !entry.agent.archivedAt)) return true;
+    if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor || result.pageInfo.nextCursor === cursor) return false;
+    cursor = result.pageInfo.nextCursor;
+  }
+  return false;
+}
+
 function sessionInfo(agent: { id: string; workspaceId?: string | null; title?: string | null; labels?: Record<string, string>; archivedAt?: string | null } | null | undefined): SessionInfo | null {
   return agent ? { agentId: agent.id, workspaceId: agent.workspaceId ?? null, title: agent.title ?? null, labels: { ...(agent.labels ?? {}) }, archivedAt: agent.archivedAt ?? null } : null;
 }
@@ -103,6 +115,7 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
       now: Date.now,
       selfHostId: async () => (await (await main.readyHosts()).selfHost()).id,
       readRoles: () => sessionRoles(services.home).read(),
+      hasMainSession: async workspaceId => hasMainSession((await services.daemon.ready()).client, workspaceId),
       workspaceTitle: async workspaceId => {
         const { client } = await services.daemon.ready();
         const result = await client.fetchWorkspaces({ includeBackground: true, filter: { idPrefix: workspaceId, includeBackground: true }, page: { limit: 20 } });

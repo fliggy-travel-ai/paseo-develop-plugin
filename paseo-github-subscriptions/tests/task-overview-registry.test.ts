@@ -44,7 +44,7 @@ function fact(id: string, overrides: Partial<SnapshotLike> = {}): TaskOverviewSe
 
 const mainCaller = (labels: Record<string, string> = { role: 'main', need: '2643' }): SessionInfo => ({ agentId: 'main-1', workspaceId: WS, title: '主会话', labels });
 
-function harness(options: { facts?: TaskOverviewSessionFacts[]; pinned?: string[]; prs?: Map<string, PrFacts> } = {}) {
+function harness(options: { facts?: TaskOverviewSessionFacts[]; pinned?: string[]; prs?: Map<string, PrFacts>; mainWorkspaces?: string[] | Error } = {}) {
   const dir = tempDir();
   const store = new NeedStore(join(dir, 'task-overview', 'needs'));
   let now = T0;
@@ -56,6 +56,10 @@ function harness(options: { facts?: TaskOverviewSessionFacts[]; pinned?: string[
     now: () => now,
     selfHostId: async () => SELF,
     readRoles: async () => ({ pinned: new Set(options.pinned ?? [WS]), archived: new Set() }),
+    hasMainSession: async workspaceId => {
+      if (options.mainWorkspaces instanceof Error) throw options.mainWorkspaces;
+      return (options.mainWorkspaces ?? []).includes(workspaceId);
+    },
     workspaceTitle: async () => state.workspaceTitle,
     readSession: async id => sessions.get(id) ?? null,
     collect: async () => ({ facts: state.facts, hosts: [{ hostId: SELF, name: '本机', state: 'ok', error: null, collectedAt: new Date(now).toISOString() }], notes: new Map() }),
@@ -391,6 +395,24 @@ test('界面 RPC：自动选中每设备只做一次；补关联只给主会话�
     try { assert.equal((await pinned.service.view('ws-x')).status, 'not-registered'); }
     finally { pinned.cleanup(); }
   } finally { h.cleanup(); }
+});
+
+test('未登记的工作区：有 role=main 会话或已置顶都返回 not-registered，两者都没有才返回 no-main', async () => {
+  const h = harness({ pinned: ['ws-pinned'], mainWorkspaces: ['ws-labelled'] });
+  try {
+    assert.equal((await h.service.view('ws-labelled')).status, 'not-registered', '没有置顶、但有 role=main 会话');
+    assert.equal((await h.service.view('ws-pinned')).status, 'not-registered', '置顶、没有 role=main 会话');
+    const none = await h.service.view('ws-none');
+    assert.equal(none.status, 'no-main');
+    assert.equal(none.message, '这个工作区没有主会话');
+    assert.deepEqual(await h.service.markExplorerDefault('ws-labelled', 'dev-1'), { already: true }, '没有登记需求时不自动打开');
+  } finally { h.cleanup(); }
+  const broken = harness({ pinned: [], mainWorkspaces: new Error('守护进程断开') });
+  try {
+    const view = await broken.service.view('ws-any');
+    assert.equal(view.status, 'error', '读不到会话时报错，不按没有主会话处理');
+    assert.match(view.message ?? '', /守护进程断开/);
+  } finally { broken.cleanup(); }
 });
 
 test('订阅：开始时先推完整视图，之后只在变化时推', async () => {

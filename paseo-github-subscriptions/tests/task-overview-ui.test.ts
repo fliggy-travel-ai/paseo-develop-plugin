@@ -4,6 +4,9 @@ import { createExplorerDefaulter, headerLabel } from '../client/task-overview/de
 import { defaultViewMode, layoutGraph, NODE_H, NODE_W, polyline } from '../client/task-overview/layout.ts';
 import { createTaskOverviewStore, mainWorkspacesOf } from '../client/task-overview/store.ts';
 import { tint } from '../client/task-overview/format.ts';
+import { syncHeaderButtons } from '../client/task-overview/header-buttons.ts';
+import type { TaskOverviewState } from '../client/task-overview/store.ts';
+import { emptyTaskOverviewView } from '../shared/task-overview-derive.ts';
 import { sceneView } from './ui/task-overview-scene.ts';
 
 /** 任务概览右侧栏的客户端逻辑：布局、默认视图、主会话工作区、订阅引用计数、一次性默认选中。 */
@@ -157,4 +160,49 @@ test('夹具视图覆盖界面需要的各种状态', () => {
   assert.ok(view.sessions.some(card => card.context.level === 'near'));
   assert.ok(view.sessions.some(card => card.now?.guessed));
   assert.ok(view.unlinked.length >= 1);
+});
+
+test('标题栏按钮：先收到 no-main 被移除，之后变成 not-registered 或 ok 时重新注册；只有 ok 显示数字', () => {
+  const listeners = new Set<() => void>();
+  let state: TaskOverviewState = { mains: new Map([['w1', { workspaceId: 'w1', agentId: 'm1', need: '2643' }]]), mainsError: null, views: new Map() };
+  const retained: string[] = [];
+  const released: string[] = [];
+  const store = {
+    getState: () => state,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => void listeners.delete(listener); },
+    retain: (workspaceId: string) => { retained.push(workspaceId); return () => void released.push(workspaceId); },
+  };
+  const setView = (view: ReturnType<typeof sceneView> | null) => {
+    state = { ...state, views: view ? new Map([['w1', { view, error: null }]]) : new Map() };
+    for (const listener of listeners) listener();
+  };
+  const log: string[] = [];
+  const client = {
+    addHeaderButton: (entry: { workspaceId: string; button: { label?: string } }) => {
+      log.push(`add ${entry.workspaceId} ${entry.button.label}`);
+      return { update: (patch: { label?: string }) => void log.push(`update ${patch.label}`), remove: () => void log.push('remove') };
+    },
+    openPanel: () => {},
+  };
+  const empty = (status: 'no-main' | 'not-registered') => emptyTaskOverviewView({ workspaceId: 'w1', status, message: status, nowMs: 0 });
+  const stop = syncHeaderButtons(client as never, store, 'Network');
+  assert.deepEqual(retained, ['w1'], '主会话工作区立即订阅视图');
+  assert.deepEqual(log, [], '第一份视图到达前不注册');
+  setView(empty('no-main'));
+  assert.deepEqual(log, []);
+  setView(empty('not-registered'));
+  assert.deepEqual(log, ['add w1 任务概览'], '变成 not-registered 后注册，不显示数字');
+  setView(empty('no-main'));
+  assert.deepEqual(log.slice(1), ['remove']);
+  assert.deepEqual(released, [], '移除按钮后仍保持订阅，才能发现之后的变化');
+  const view = sceneView();
+  setView(view);
+  assert.deepEqual(log.slice(2), [`add w1 任务概览 · ${view.attention.badge}`], '登记后重新注册并显示数字');
+  setView({ ...view, attention: { ...view.attention, badge: 0 } });
+  assert.deepEqual(log.slice(3), ['update 任务概览']);
+  state = { ...state, mains: new Map() };
+  for (const listener of listeners) listener();
+  assert.deepEqual(log.slice(4), ['remove']);
+  assert.deepEqual(released, ['w1'], '不再是主会话工作区时释放订阅');
+  stop();
 });
