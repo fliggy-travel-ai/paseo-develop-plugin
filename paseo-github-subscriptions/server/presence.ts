@@ -1,4 +1,5 @@
 import { mkdir, readFile } from 'node:fs/promises';
+import { isMissingRpcMethodError } from './core/rpc-errors.ts';
 import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { z } from 'zod';
@@ -38,14 +39,7 @@ export interface PresencePort {
   ownerOnlyKeywords?(): readonly string[];
 }
 
-export function isMissingRpcMethodError(error: unknown): boolean {
-  if (error && typeof error === 'object' && error.constructor?.name === 'DeadlineError') return false;
-  const msg = error instanceof Error ? error.message : String(error ?? '');
-  if (/(?:timeout|timed out|超时|offline|离线|disconnected|transport|socket|connection|not connected|closed)/i.test(msg)) {
-    return false;
-  }
-  return /does not contribute RPC|method not found|unknown (?:plugin )?(?:rpc|method)|no handler|unregistered|未知调用|未知接口|未注册|未实现/i.test(msg);
-}
+export { isMissingRpcMethodError };
 export interface BrowserQuestionResult { id: string; sessionId: string; fingerprint: string; status: 'submitted' | 'unknown' }
 const StateSchema = z.object({ settings: PresenceSettingsSchema, localSpeechEnabled: z.boolean().optional(), questions: z.array(QuestionSchema), notified: z.array(z.string()), speech: z.array(SpeechEventSchema).default([]), speechRetryAt: z.number().default(0) });
 const unavailable = (): PresenceObservation => ({ mode: 'unknown', observedAt: null, reason: '在场状态不可用，请选择在线或离线', source: 'unavailable' });
@@ -713,32 +707,41 @@ export class PresenceRuntime {
   /**
    * 播报插件其他功能的提醒（任务概览「需要你」）。沿用提问播报的规则：只在在线模式、未暂停、
    * 冷却结束、没有正在播报的提问时播报，播报主机按问答设置选。不改提问状态。
-   * 返回 `played: true` 时调用方记为已播报；否则下次再试。
+   * - `played`：已播放，进入冷却。
+   * - `unknown`：没收到播放回执（结果未知），按提问的做法进入失败冷却；调用方记为已尝试，不再自动重播。
+   * - `played: false` 且不是 unknown：没播（不在线、冷却中、播放失败等）；播放失败也进入失败冷却，之后再试。
    */
-  async announce(id: string, spokenName: string): Promise<{ played: boolean; reason: string | null }> {
-    if (this.stopped || this.configuring || this.state.settings.paused) return { played: false, reason: '问答模式已暂停' };
-    if (this.observation.mode !== 'online') return { played: false, reason: '不在线，不播报' };
-    if (this.blockingNotifications.size || this.speaking.size) return { played: false, reason: '正在播报其他提醒' };
-    if (this.clock() < this.state.speechRetryAt) return { played: false, reason: '语音冷却中' };
+  async announce(id: string, spokenName: string): Promise<{ played: boolean; unknown: boolean; reason: string | null }> {
+    const skip = (reason: string) => ({ played: false, unknown: false, reason });
+    if (this.stopped || this.configuring || this.state.settings.paused) return skip('问答模式已暂停');
+    if (this.observation.mode !== 'online') return skip('不在线，不播报');
+    if (this.blockingNotifications.size || this.speaking.size) return skip('正在播报其他提醒');
+    if (this.clock() < this.state.speechRetryAt) return skip('语音冷却中');
     const gateToken = {};
     this.blockingNotifications.add(gateToken);
     try {
       const targets = (await this.resolveSpeechTargets({ refreshHosts: true, useCache: false }))
         .filter(hostId => !this.isSelfHost(hostId) || this.localSpeechEnabled());
-      if (this.stopped || this.state.settings.paused || targets.length === 0) return { played: false, reason: '没有可播报的主机' };
+      if (this.stopped || this.state.settings.paused || targets.length === 0) return skip('没有可播报的主机');
       const text = `注意，${spokenName.trim().slice(0, 80) || '任务概览'}，有一项需要你处理。`;
       const outcomes = await Promise.all(targets.map(async hostId => {
-        try { return { hostId, receipt: await this.port.speak(hostId, id, text) }; }
-        catch { return { hostId, receipt: { played: false, detail: '未收到语音播放回执，稍后核对；请查看人工待办' } as SpeechResult }; }
+        try { return { hostId, receipt: await this.port.speak(hostId, id, text), unknown: false }; }
+        catch { return { hostId, receipt: { played: false, detail: '未收到语音播放回执，稍后核对；请查看人工待办' } as SpeechResult, unknown: true }; }
       }));
       const played = outcomes.find(outcome => outcome.receipt.played);
+      // 与提问播报相同：没有一处播放成功时，按未取消的失败设置冷却，避免连续重试。
+      const failures = played ? [] : outcomes.filter(outcome => !outcome.receipt.cancelled);
       const at = new Date().toISOString();
       await this.persist(next => {
         if (played) next.speechRetryAt = played.receipt.retryAt ?? this.clock() + SPEECH_COOLDOWN_MS;
+        else if (failures.length) next.speechRetryAt = Math.min(...failures.map(outcome => outcome.receipt.retryAt ?? this.clock() + SPEECH_COOLDOWN_MS));
         for (const outcome of outcomes) next.speech.push({ ...outcome.receipt, id, hostId: outcome.hostId, at });
         next.speech = next.speech.slice(-50);
       }).catch(() => {});
-      return played ? { played: true, reason: null } : { played: false, reason: outcomes[0]?.receipt.detail ?? '语音未播放' };
+      if (played) return { played: true, unknown: false, reason: null };
+      const unknown = outcomes.some(outcome => outcome.unknown);
+      if (failures.length) this.speechError = failures[0]!.receipt.detail || '语音尚未播放，稍后重试';
+      return { played: false, unknown, reason: outcomes[0]?.receipt.detail ?? '语音未播放' };
     } finally {
       this.blockingNotifications.delete(gateToken);
     }

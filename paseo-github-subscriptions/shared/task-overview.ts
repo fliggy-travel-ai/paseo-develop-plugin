@@ -365,7 +365,12 @@ export type TaskOverviewEvent = z.infer<typeof TaskOverviewEventSchema>;
 export const RecentOpSchema = z.object({ opId: z.string(), at: z.string(), revision: z.number().int().nonnegative(), result: z.string() });
 
 /** 已发出的告警（工单 5）：同一条件持续时不重复，条件消失后删除。键由告警模块自定。 */
-export const AlertRecordSchema = z.object({ firstAt: z.string(), notifiedAt: z.string() });
+export const AlertRecordSchema = z.object({
+  firstAt: z.string(),
+  notifiedAt: z.string(),
+  /** sent：确认已发出或已播放；unknown：回执未知（超时等），记为已尝试，不再自动重发，只留在人工待办里。缺省按 sent。 */
+  outcome: z.enum(['sent', 'unknown']).optional(),
+});
 
 export const TaskOverviewNeedFileSchema = z.object({
   version: z.literal(TASK_OVERVIEW_NEED_FILE_VERSION),
@@ -394,7 +399,10 @@ export const TaskOverviewNeedFileSchema = z.object({
   alerts: z.record(z.string(), AlertRecordSchema).default({}),
   recentOps: z.array(RecentOpSchema).default([]),
   events: z.array(TaskOverviewEventSchema).default([]),
-  /** 设备键 → 自动选中右侧栏「任务概览」的时间。设备键由客户端生成，见 `markExplorerDefault`。 */
+  /**
+   * `<工作区>:<设备键>` → 自动选中右侧栏「任务概览」的时间。设备键由客户端生成，见 `markExplorerDefault`。
+   * 按工作区记录，接班或迁移到新工作区后还能自动选中一次。
+   */
   explorerDefaults: z.record(z.string(), z.string()).default({}),
   /** 需求收尾的时间；14 天后删除文件。 */
   closedAt: z.string().nullable().default(null),

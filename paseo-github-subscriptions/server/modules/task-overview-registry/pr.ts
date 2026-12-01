@@ -46,6 +46,7 @@ export class PrTracker {
   private readonly minRemaining: number;
   private readonly facts = new Map<string, PrFacts>();
   private running: Promise<'done' | 'skipped'> | null = null;
+  private stopped = false;
 
   constructor(port: PrPort, minRemaining: number) {
     this.port = port;
@@ -56,17 +57,24 @@ export class PrTracker {
     return this.facts;
   }
 
-  /** 读一轮。上一轮没结束时返回同一个结果。 */
+  /** 读一轮。上一轮没结束时返回同一个结果。停止后不再开始。 */
   refresh(urls: readonly string[]): Promise<'done' | 'skipped'> {
+    if (this.stopped) return Promise.resolve('skipped');
     this.running ??= this.round(urls).finally(() => { this.running = null; });
     return this.running;
   }
 
+  /** 停止：正在读的一轮在当前请求结束后不再读下一个链接。 */
+  stop(): void {
+    this.stopped = true;
+  }
+
   private async round(urls: readonly string[]): Promise<'done' | 'skipped'> {
-    if (!this.port.available()) return 'skipped';
+    if (this.stopped || !this.port.available()) return 'skipped';
     const keep = new Set(urls);
     for (const url of [...this.facts.keys()]) if (!keep.has(url)) this.facts.delete(url);
     for (const url of new Set(urls)) {
+      if (this.stopped) return 'skipped';
       const target = prTarget(url);
       if (!target) continue;
       const remaining = await this.port.remaining();
@@ -75,6 +83,7 @@ export class PrTracker {
         this.port.read(target, 'issue').catch(() => null),
         this.port.read(target, 'checks').catch(() => null),
       ]);
+      if (this.stopped) return 'skipped';
       const at = new Date(this.port.now()).toISOString();
       const next = prFactsFrom(url, issue, checks, at);
       const previous = this.facts.get(url);

@@ -16,7 +16,10 @@ import {
  * 退回、登记拓扑、验收轮次由会话工具写入时直接调用 `makeEvent` 生成。
  */
 
-/** 生成事件。编号由时间、种类和对象组成，同一需求内唯一。 */
+/**
+ * 生成事件。编号由时间、种类、对象和细分键组成，同一需求内唯一。
+ * `detail` 用来区分同一时间、同一对象的同类事件（例如同一批登记中同一工单的两轮验收、两次退回）。
+ */
 export function makeEvent(input: {
   at: string;
   kind: TaskOverviewEventKind;
@@ -25,10 +28,11 @@ export function makeEvent(input: {
   ticket?: string;
   sessionId?: string;
   by?: string;
+  detail?: string;
 }): TaskOverviewEvent {
   const subject = input.ticket ?? input.sessionId ?? '';
   return {
-    id: `${input.at}#${input.kind}#${subject}`,
+    id: `${input.at}#${input.kind}#${subject}${input.detail ? `#${input.detail}` : ''}`,
     at: input.at,
     kind: input.kind,
     tone: input.tone,
@@ -117,8 +121,9 @@ function ticketNames(view: TaskOverviewView, keys: readonly string[]): string {
 }
 
 /** 退回事件。 */
-export function reworkEvent(input: { at: string; from: OddStage; to: OddStage; note: string; by: string }): TaskOverviewEvent {
-  return makeEvent({ at: input.at, kind: 'rework', tone: 'bad', text: `从${input.from}退回${input.to}：${input.note}`, by: input.by });
+export function reworkEvent(input: { at: string; from: OddStage; to: OddStage; note: string; by: string; seq?: number }): TaskOverviewEvent {
+  return makeEvent({ at: input.at, kind: 'rework', tone: 'bad', text: `从${input.from}退回${input.to}：${input.note}`, by: input.by,
+    detail: `${input.from}>${input.to}${input.seq === undefined ? '' : `#${input.seq}`}` });
 }
 
 /** 登记拓扑事件：一条需求级事件，写新增和删除的工单数。 */
@@ -128,9 +133,10 @@ export function topologyEvent(input: { at: string; added: number; removed: numbe
 }
 
 /** 验收轮次事件。 */
-export function acceptanceEvent(input: { at: string; ticket: string; title: string; round: number; result: AcceptanceResult; reason?: string; by: string }): TaskOverviewEvent {
+export function acceptanceEvent(input: { at: string; ticket: string; title: string; round: number; result: AcceptanceResult; reason?: string; by: string; seq?: number }): TaskOverviewEvent {
   const tone = input.result === 'passed' ? 'good' : input.result === 'returned' || input.result === 'interrupted' ? 'bad' : 'info';
   return makeEvent({ at: input.at, kind: 'acceptance', tone, ticket: input.ticket, by: input.by,
+    detail: `r${input.round}${input.seq === undefined ? '' : `#${input.seq}`}`,
     text: `${input.title}：验收录屏第 ${input.round} 轮${ACCEPTANCE_RESULT_LABELS[input.result]}${input.reason ? `，${input.reason}` : ''}` });
 }
 
