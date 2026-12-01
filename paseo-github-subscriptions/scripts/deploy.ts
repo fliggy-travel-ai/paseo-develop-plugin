@@ -20,7 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDeployArgs, assertRoleChange, classifySendOutput, describeAgent, pluginIdFor, providersHostedBy, prunePreviousBackups, readRoleFile, resumeInterruptedAgents, roleFileContent, runningTurns, RESUME_OUTCOME_TEXT, type AgentRow, type DeployOptions, type ResumeResult } from './deploy-lib.ts';
+import { parseDeployArgs, assertRoleChange, classifySendOutput, describeAgent, pluginIdFor, postActivationSteps, recheckBeforeReload, providersHostedBy, prunePreviousBackups, readRoleFile, resumeInterruptedAgents, roleFileContent, runningTurns, RESUME_OUTCOME_TEXT, type AgentRow, type DeployOptions, type ResumeResult } from './deploy-lib.ts';
 import { checkScheduleHost } from './check-schedule-workspaces.ts';
 
 const PLUGIN_DIRECTORY = 'paseo-github-subscriptions';
@@ -56,7 +56,7 @@ function reportResume(results: ResumeResult[]) {
   if (!results.length) return;
   console.log(`重载前在运行的 ${results.length} 个会话：`);
   for (const { agent, outcome } of results) console.log(`- ${describeAgent(agent)}：${RESUME_OUTCOME_TEXT[outcome]}`);
-  if (results.some(result => result.outcome !== 'resumed' && result.outcome !== 'still-running')) {
+  if (results.some(result => !['resumed', 'still-running', 'finished-before-reload'].includes(result.outcome))) {
     console.error('有会话没有确认恢复，请按上面的结果人工查看。');
     if (!process.exitCode) process.exitCode = 3;
   }
@@ -88,6 +88,7 @@ async function main() {
   }
 
   let recorded: AgentRow[] = [];
+  let finished: AgentRow[] = [];
   if (options.reload && hosted.length) {
     const busy = runningTurns(listAgents(options), hosted);
     if (busy.length && options.resumeInterrupted) {
@@ -142,6 +143,16 @@ async function main() {
       console.log(`${pluginId} 当前安装在 ${current.path}，不是本次部署目录。改装需要先 remove 再 install，请人工确认后执行。`);
       return;
     } else if (options.reload) {
+      if (options.resumeInterrupted && hosted.length) {
+        // 安装依赖要一段时间。重载前再读一次：这期间自己结束本轮的会话不发消息，新开始运行的会话也记下。
+        let current: AgentRow[] | null = null;
+        try { current = listAgents(options); }
+        catch (error) { console.warn(`警告：重载前再次读取会话失败，沿用第一次记下的会话：${error instanceof Error ? error.message.split('\n')[0] : String(error)}`); }
+        if (current) {
+          ({ recorded, finished } = recheckBeforeReload(recorded, current, hosted));
+          if (recorded.length || finished.length) console.log(`重载前再次读回：${recorded.length} 个会话仍在运行，${finished.length} 个已自己结束本轮。`);
+        }
+      }
       try { paseo(options, ['plugin', 'reload', pluginId]); }
       catch (error) {
         if (recorded.length) {
@@ -153,15 +164,20 @@ async function main() {
       activated = true;
     }
     const after = listed();
+    const pluginRunning = after?.status === 'running';
     console.log(`${pluginId} 状态：${after?.status ?? '未找到'}`);
-    if (after?.status !== 'running') process.exitCode = 1;
-    if (activated && recorded.length) reportResume(await resumeAfterReload(options, recorded, after?.status === 'running'));
-    else if (activated && options.role !== 'provider') {
-      console.log('文件已部署并加载，开始验收定时任务工作区模块。');
-      await checkScheduleHost(options.host);
-      console.log('定时任务工作区模块已运行；其他机器需要分别部署并验收。');
+    if (!pluginRunning) process.exitCode = 1;
+    for (const step of postActivationSteps({ activated, pluginRunning, role: options.role, tracked: recorded.length + finished.length })) {
+      if (step === 'resume') {
+        const finishedResults = finished.map(agent => ({ agent, outcome: 'finished-before-reload' as const }));
+        reportResume([...finishedResults, ...await resumeAfterReload(options, recorded, pluginRunning)]);
+      } else {
+        console.log('文件已部署并加载，开始验收定时任务工作区模块。');
+        await checkScheduleHost(options.host);
+        console.log('定时任务工作区模块已运行；其他机器需要分别部署并验收。');
+      }
     }
-    else if (!activated) console.log('文件已部署但未重载，未核对新版本模块。');
+    if (pluginRunning && !activated) console.log('文件已部署但未重载，未核对新版本模块。');
   } else {
     console.log(`未重载。生效需要：${options.paseo} plugin reload ${pluginId}${options.host ? ` --host ${options.host}` : ''}`);
   }

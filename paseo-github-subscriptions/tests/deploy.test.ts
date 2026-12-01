@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_KEEP_BACKUPS, RESUME_PROMPT, classifySendOutput, resumeInterruptedAgents, splitAfterReload, type ResumePort, type ResumeSend, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
+import { DEFAULT_KEEP_BACKUPS, RESUME_PROMPT, classifySendOutput, postActivationSteps, recheckBeforeReload, resumeInterruptedAgents, splitAfterReload, type ResumePort, type ResumeSend, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
 
 test('参数：角色和提交必填，目录按角色默认', () => {
   assert.deepEqual(parseDeployArgs(['--role', 'provider', '--ref', 'v1.2.0'], '/Users/me'), {
@@ -206,6 +206,14 @@ test('重载后的读回：不在运行的算被打断，仍在运行和读不�
   assert.deepEqual(split.missing.map(agent => agent.id), ['d']);
 });
 
+test('发送输出：Paseo 真实输出（空闲和运行中各一次，--behavior queue）算已发送', () => {
+  // 2026-12-01 在 Mac mini 上给临时会话真实发送所得，只替换了 ID。
+  const idle = { agentId: 'probe-1', status: 'queued', activeTurnBehavior: 'queue', message: 'The agent is idle, so your message starts a turn now.' };
+  const busy = { agentId: 'probe-1', status: 'queued', activeTurnBehavior: 'queue', message: 'Queued, not delivered yet. The agent is working and reads your message when its current turn ends.' };
+  assert.equal(classifySendOutput('probe-1', JSON.stringify(idle, null, 2)), 'sent');
+  assert.equal(classifySendOutput('probe-1', JSON.stringify(busy, null, 2)), 'sent');
+});
+
 test('发送输出：只有成功返回且会话 ID 一致才算已发送', () => {
   assert.equal(classifySendOutput('a1', JSON.stringify({ agentId: 'a1', status: 'sent', message: 'ok' })), 'sent');
   assert.equal(classifySendOutput('a1', JSON.stringify({ agentId: 'a1', status: 'queued' })), 'sent');
@@ -261,4 +269,21 @@ test('重载后继续：先等会话停下，等待期内停下的算被打断',
   assert.equal(results[0]!.outcome, 'resumed');
   assert.deepEqual(sent, ['a']);
   assert.deepEqual(await resumeInterruptedAgents([], port, timing), []);
+});
+
+test('重载前再读：自己结束本轮的不发，新开始运行的也记下', () => {
+  const hosted = ['cloud-session', 'antigravity-*'];
+  const initial = [row('a', 'running'), row('b', 'running')];
+  const { recorded, finished } = recheckBeforeReload(initial, [row('a', 'running'), row('b', 'idle'), row('c', 'running'), row('d', 'running', 'claude/opus')], hosted);
+  assert.deepEqual(recorded.map(agent => agent.id), ['a', 'c']);
+  assert.deepEqual(finished.map(agent => agent.id), ['b']);
+});
+
+test('加载后的步骤：有记下的会话时先继续会话，再照常验收定时任务模块', () => {
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: true, role: 'compat', tracked: 2 }), ['resume', 'check-schedules']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: true, role: 'main', tracked: 0 }), ['check-schedules']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: true, role: 'provider', tracked: 1 }), ['resume']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: false, role: 'compat', tracked: 1 }), ['resume']);
+  assert.deepEqual(postActivationSteps({ activated: true, pluginRunning: false, role: 'compat', tracked: 0 }), []);
+  assert.deepEqual(postActivationSteps({ activated: false, pluginRunning: true, role: 'compat', tracked: 1 }), []);
 });

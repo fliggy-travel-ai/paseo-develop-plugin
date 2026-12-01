@@ -2,7 +2,7 @@
 import { readdirSync, rmSync, statSync, type Dirent } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { MAIN_PLUGIN_ID, PROVIDER_PLUGIN_ID, type InstanceRole } from '../shared/instances.ts';
-import type { AgentRow } from '../server/running-turns.ts';
+import { runningTurns, type AgentRow } from '../server/running-turns.ts';
 
 export const DEFAULT_KEEP_BACKUPS = 3;
 
@@ -76,9 +76,10 @@ export type ResumeSend = 'sent' | 'unknown';
  * - unknown：发送结果未知，没有重发；
  * - still-running：重载后仍在运行，没有被打断，不发送；
  * - missing：重载后读不到这个会话，不发送；
- * - skipped：插件没有运行，不发送，留给人工处理。
+ * - skipped：插件没有运行，不发送，留给人工处理；
+ * - finished-before-reload：第一次记下时在运行，重载前再读时已自己结束本轮，不发送。
  */
-export type ResumeOutcome = 'resumed' | 'sent-not-running' | 'unknown' | 'still-running' | 'missing' | 'skipped';
+export type ResumeOutcome = 'resumed' | 'sent-not-running' | 'unknown' | 'still-running' | 'missing' | 'skipped' | 'finished-before-reload';
 export interface ResumeResult { agent: AgentRow; outcome: ResumeOutcome }
 
 export const RESUME_OUTCOME_TEXT: Record<ResumeOutcome, string> = {
@@ -88,7 +89,29 @@ export const RESUME_OUTCOME_TEXT: Record<ResumeOutcome, string> = {
   'still-running': '重载后仍在运行，没有被打断，未发送',
   missing: '重载后读不到这个会话，未发送，请人工查看',
   skipped: '插件没有运行，未发送，请人工处理',
+  'finished-before-reload': '重载前已自己结束本轮，未发送',
 };
+
+/**
+ * 重载命令前再读一次会话。只记下这时仍在运行的会话（包括第一次读取后才开始运行的）；
+ * 第一次记下、这时已不在运行的会话是自己结束了本轮，不发继续消息。
+ */
+export function recheckBeforeReload(initial: readonly AgentRow[], current: readonly AgentRow[], providers: readonly string[]) {
+  const recorded = runningTurns(current, providers);
+  const still = new Set(recorded.map(agent => agent.id));
+  return { recorded, finished: initial.filter(agent => !still.has(agent.id)) };
+}
+
+export type ActivationStep = 'resume' | 'check-schedules';
+
+/** 新版本加载后按顺序要做的事：先让被打断的会话继续，再验收定时任务工作区模块。两件互不跳过。 */
+export function postActivationSteps(input: { activated: boolean; pluginRunning: boolean; role: DeployRole; tracked: number }): ActivationStep[] {
+  if (!input.activated) return [];
+  const steps: ActivationStep[] = [];
+  if (input.tracked) steps.push('resume');
+  if (input.pluginRunning && input.role !== 'provider') steps.push('check-schedules');
+  return steps;
+}
 
 /** 重载前记下的运行中会话，按重载后的读回分为：被打断（不在运行）、仍在运行、读不到。 */
 export function splitAfterReload(recorded: readonly AgentRow[], after: readonly AgentRow[]) {
