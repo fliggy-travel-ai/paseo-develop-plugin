@@ -104,6 +104,7 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 | `prPollMinutes` | 5 | 读合并请求状态的间隔 |
 | `prMinRateRemaining` | 500 | GitHub 剩余请求数低于它时跳过合并请求读取 |
 | `remoteTimeoutMs` | 5000 | 读另一台主机会话事实的超时 |
+| `retentionDays` | 14 | 需求收尾（工作区名阶段为「已完成」）后保留需求文件的天数，过期后删除 |
 | `alertContext`、`alertStuck`、`needYouSpeech` | true | 告警和播报开关 |
 
 `taskOverviewSessions`：采集模块专用。
@@ -118,7 +119,9 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 
 - 位置：`$PASEO_HOME/github-subscriptions/task-overview/needs/<需求单号>.json`，只在主会话所在主机。目录 0700，文件 0600，原子替换写入。
 - 内容：`version`、`revision`、需求字段、工单、关联、登记的状态、交接、验收轮次、按仓库阶段、退回、兜圈子登记、告警记录、`opId` 去重记录、事件（最多 500 条）、各设备的默认选中记录。
-- `revision` 只在主会话用工具写入时加 1。插件推导写入事件、`lastStage`、告警记录和默认选中记录时不改。
+- `revision` 只在主会话用工具写入时加 1。插件推导写入事件、`lastStage`、`closedAt`、告警记录和默认选中记录时不改。
+- 收尾：工作区名阶段为「已完成」时写入 `closedAt`；`closedAt` 超过 `retentionDays` 后删除文件。
+- 默认选中记录的键是“工作区:设备”。设备键由客户端生成，保存在客户端本地存储。
 - 文件损坏时：报错并保留原文件，停止写这个需求，界面显示原因。修好文件后立即恢复，不需要重载。
 - 会话事实只在内存中，不写盘。
 
@@ -127,10 +130,10 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 | 名称 | 类型 | 用途 |
 |---|---|---|
 | `task-overview.view` | RPC | 右侧栏的完整视图，输入 `workspaceId` |
-| `task-overview.watch` | 订阅 | 订阅开始时先推完整视图，之后视图变化时推。Paseo 重连后自动重新订阅 |
+| `task-overview.watch` | 订阅 | 订阅开始时先推完整视图，然后保持连接，之后视图变化时推。Paseo 重连后自动重新订阅 |
 | `task-overview.events` | RPC，只读 | 复盘读取事件，输入 `need`、可选 `since`。在 `scripts/rpc-lib.ts` 的允许列表中 |
 | `task-overview.session-facts` | RPC，主机间 | 读本机会话事实，输入 `agentIds`、可选 `need` |
-| `task-overview.mark-explorer-default` | RPC | 界面记下“本设备已为这个工作区自动选中过”。设备键由客户端生成，保存在客户端本地存储 |
+| `task-overview.mark-explorer-default` | RPC | 界面记下“本设备已为这个工作区自动选中过”，键为“工作区:设备” |
 | `task-overview.request-link` | RPC | 界面“补关联”：只给主会话发消息，不改数据 |
 
 RPC 名只能用小写字母、数字、点和短横线（Paseo 的命名规则），所以前缀是 `task-overview.`。模块 ID 不受这条规则限制。
@@ -140,13 +143,15 @@ RPC 名只能用小写字母、数字、点和短横线（Paseo 的命名规则�
 两台主机的插件要部署同一提交。原因：
 
 - 人工待办增加了待办类型 `need`，旧版插件不认识，跨主机读取待办总览会失败。
-- 另一台主机是旧版时，没有 `task-overview.session-facts`。任务概览只能读对方的会话快照，标 `old-plugin`，没有待办和最后回复。
+- 另一台主机是旧版时，没有 `task-overview.session-facts`。任务概览只能读对方的会话快照，标 `old-plugin`，卡片写“这台主机未安装新版插件”，没有待办和最后回复。
+
+部署影响：自动选中记录的键改为“工作区:设备”后，旧记录不再匹配。部署后，已自动选中过的主会话工作区在每台设备上会再自动选中一次。
 
 ### 守护进程联调
 
 `npm run test:daemon` 中包含任务概览会话事实的核对：固定 Provider 的 `todo` 指令输出一条待办和一次上下文用量，联调读回待办、上下文、活动时间和最后回复。
 
-联调要监听本机端口。隔离用户的会话不能监听本机端口，所以联调要在主会话工作区的 Paseo 终端中运行。
+联调要监听本机端口，隔离用户的会话不能监听本机端口。所以联调必须在主会话工作区的 Paseo 终端中运行。
 
 ## 开发检查
 
