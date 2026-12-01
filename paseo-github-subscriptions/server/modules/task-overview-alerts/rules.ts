@@ -56,7 +56,7 @@ export function currentConditions(view: TaskOverviewView, switches: AlertSwitche
     if (switches.alertContext && context.level === 'unknown' && context.needsManualCheck && isRunningState(card.state)) {
       conditions.push({
         key: `context-unknown:${card.agentId}`, agentId: card.agentId,
-        line: `${name}的上下文用量未知（Provider 没有报告），已运行超过 ${thresholds.unknownReviewMinutes} 分钟。请人工检查它的上下文占用。`,
+        line: `${name}的上下文用量未知（${context.unknownReason === 'no-data' ? '还没有用量数据，例如守护进程重启后尚未完成一轮' : 'Provider 不报告上下文用量'}），当前这一轮已运行超过 ${thresholds.unknownReviewMinutes} 分钟。请人工检查它的上下文占用。`,
       });
     }
     if (switches.alertStuck && card.state === 'stuck') {

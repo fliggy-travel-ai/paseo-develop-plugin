@@ -115,6 +115,7 @@ test('上下文未知：本轮运行超过 unknownReviewMinutes 才提示一次�
   await h.handle([fact('c1', { ...old, ...running(60) })]);
   assert.equal(unknownSent().length, 1);
   assert.match(unknownSent()[0]!, /上下文用量未知.*超过 45 分钟.*人工检查/);
+  assert.match(unknownSent()[0]!, /（(还没有用量数据|Provider 不报告上下文用量)/, '写明上下文未知的原因');
   await h.handle([fact('c1', old)]);
   await h.handle([fact('c1', { ...old, ...running(70) })]);
   assert.equal(unknownSent().length, 1, '只提示一次，空闲后再运行也不重复');
