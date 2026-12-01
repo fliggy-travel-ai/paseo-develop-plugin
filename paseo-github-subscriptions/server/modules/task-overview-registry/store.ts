@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { TaskOverviewNeedFileSchema, type TaskOverviewNeedFile } from '../../../shared/task-overview.ts';
 
@@ -20,6 +20,8 @@ const NEED = /^\d{1,9}$/;
 export class NeedStore {
   readonly directory: string;
   private readonly cache = new Map<string, TaskOverviewNeedFile>();
+  /** 需求 → 上次读到时的文件修改时间和大小；没变时直接用缓存（或上次的损坏错误），不重新解析。 */
+  private readonly stamps = new Map<string, { mtimeMs: number; size: number; error?: NeedFileCorruptError }>();
   private readonly chains = new Map<string, Promise<unknown>>();
   private readonly inflight = new Set<Promise<unknown>>();
   private stopped = false;
@@ -33,25 +35,50 @@ export class NeedStore {
     return join(this.directory, `${need}.json`);
   }
 
-  /** 读需求文件；不存在时返回 null；损坏时抛 `NeedFileCorruptError`。每次都从磁盘读，人工修好文件后立即恢复。 */
+  /**
+   * 读需求文件；不存在时返回 null；损坏时抛 `NeedFileCorruptError`。
+   * 按文件修改时间和大小缓存：没变时不重新读盘解析；人工修好文件后修改时间变化，立即恢复。
+   */
   async read(need: string): Promise<TaskOverviewNeedFile | null> {
-    let text: string;
-    try { text = await readFile(this.path(need), 'utf8'); }
+    const path = this.path(need);
+    let info: { mtimeMs: number; size: number };
+    try { info = await stat(path); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') { this.cache.delete(need); return null; }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') { this.forget(need); return null; }
       throw error;
     }
+    const stamp = this.stamps.get(need);
+    if (stamp && stamp.mtimeMs === info.mtimeMs && stamp.size === info.size) {
+      if (stamp.error) throw stamp.error;
+      const cached = this.cache.get(need);
+      if (cached) return cached;
+    }
+    let text: string;
+    try { text = await readFile(path, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') { this.forget(need); return null; }
+      throw error;
+    }
+    const corrupt = (reason: string) => {
+      const error = new NeedFileCorruptError(need, reason);
+      this.cache.delete(need);
+      this.stamps.set(need, { mtimeMs: info.mtimeMs, size: info.size, error });
+      return error;
+    };
     let parsed: unknown;
     try { parsed = JSON.parse(text); }
-    catch { this.cache.delete(need); throw new NeedFileCorruptError(need, '不是有效 JSON'); }
+    catch { throw corrupt('不是有效 JSON'); }
     const result = TaskOverviewNeedFileSchema.safeParse(parsed);
-    if (!result.success) {
-      this.cache.delete(need);
-      throw new NeedFileCorruptError(need, result.error.issues.slice(0, 3).map(issue => `${issue.path.join('.') || '根'}：${issue.message}`).join('；'));
-    }
-    if (result.data.need !== need) { this.cache.delete(need); throw new NeedFileCorruptError(need, `文件中的需求键是 ${result.data.need}`); }
+    if (!result.success) throw corrupt(result.error.issues.slice(0, 3).map(issue => `${issue.path.join('.') || '根'}：${issue.message}`).join('；'));
+    if (result.data.need !== need) throw corrupt(`文件中的需求键是 ${result.data.need}`);
     this.cache.set(need, result.data);
+    this.stamps.set(need, { mtimeMs: info.mtimeMs, size: info.size });
     return result.data;
+  }
+
+  private forget(need: string) {
+    this.cache.delete(need);
+    this.stamps.delete(need);
   }
 
   /** 目录中全部需求键（文件名是纯数字的 .json）。 */
@@ -109,6 +136,27 @@ export class NeedStore {
     await chmod(temporary, 0o600);
     await rename(temporary, target);
     this.cache.set(need, file);
+    const info = await stat(target);
+    this.stamps.set(need, { mtimeMs: info.mtimeMs, size: info.size });
+  }
+
+  /**
+   * 删除一个需求文件（插件自己的数据保留期到期）。与写入串行；`shouldRemove` 用最新内容再判断一次，
+   * 返回 false 时不删。先改名再删除，读者不会读到写了一半的文件。文件损坏时不删除。
+   */
+  remove(need: string, shouldRemove: (current: TaskOverviewNeedFile) => boolean): Promise<boolean> {
+    let removed = false;
+    return this.mutate(need, async current => {
+      if (!current || !shouldRemove(current)) return { file: null, result: false };
+      if (this.stopped) throw new Error('插件已停止，任务概览不再写入');
+      const target = this.path(need);
+      const doomed = `${target}.${process.pid}.${Date.now()}.deleted`;
+      await rename(target, doomed);
+      await unlink(doomed);
+      this.forget(need);
+      removed = true;
+      return { file: null, result: true };
+    }).then(result => result && removed);
   }
 
   /** 停止写入，等已开始的写入结束。 */

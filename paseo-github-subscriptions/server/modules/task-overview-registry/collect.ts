@@ -9,6 +9,7 @@ import { needKeyOf } from '../../../shared/task-overview-derive.ts';
 import { factsOutputFromSnapshots, type SnapshotLike } from './fallback.ts';
 import type { TaskOverviewSessionsService } from '../task-overview-sessions/service.ts';
 import { summarizeError } from '../../core/modules.ts';
+import { isMissingRpcMethodError } from '../../core/rpc-errors.ts';
 
 /**
  * 汇总一个需求的会话事实：本机直接读，另一台主机经主机路由读。
@@ -56,37 +57,62 @@ export function referencedAgentIds(file: TaskOverviewNeedFile): string[] {
   return [...ids];
 }
 
-/** 错误文字像“对方没有这个 RPC”（旧版插件或会话事实模块未运行）。只影响主机状态显示为 old-plugin 还是 partial。 */
-export function isMissingRpc(error: unknown): boolean {
-  const text = error instanceof Error ? error.message : String(error ?? '');
-  return /(unknown|not found|no handler|not registered|unsupported|未知|未注册|找不到|不存在)/i.test(text) && /(rpc|method|handler|方法|task-overview\.session-facts)/i.test(text);
-}
-
 const OLD_PLUGIN_NOTE = '这台主机未安装新版插件，只有基础字段，没有待办和最后回复';
 const LOCAL_FALLBACK_NOTE = '本机会话事实采集模块未运行，只有基础字段，没有待办和最后回复';
 
 export class FactsCollector {
   private readonly port: CollectPort;
-  /** 主机编号 → 会话编号 → 上次读到的完整事实。 */
-  private readonly cache = new Map<string, Map<string, TaskOverviewSessionFacts>>();
+  /**
+   * 需求 → 主机编号 → 会话编号 → 上次读到的完整事实。每轮采集后只保留需求文件仍在引用、
+   * 或带本需求标签的会话；需求文件删除时整块丢掉（`forget`）。
+   */
+  private readonly cache = new Map<string, Map<string, Map<string, TaskOverviewSessionFacts>>>();
 
   constructor(port: CollectPort) {
     this.port = port;
   }
 
-  private remember(hostId: string, facts: readonly TaskOverviewSessionFacts[]) {
-    const map = this.cache.get(hostId) ?? new Map<string, TaskOverviewSessionFacts>();
+  private hostCache(need: string, hostId: string): Map<string, TaskOverviewSessionFacts> | undefined {
+    return this.cache.get(need)?.get(hostId);
+  }
+
+  private remember(need: string, hostId: string, facts: readonly TaskOverviewSessionFacts[]) {
+    const byHost = this.cache.get(need) ?? new Map<string, Map<string, TaskOverviewSessionFacts>>();
+    const map = byHost.get(hostId) ?? new Map<string, TaskOverviewSessionFacts>();
     for (const fact of facts) map.set(fact.agentId, fact);
-    this.cache.set(hostId, map);
+    byHost.set(hostId, map);
+    this.cache.set(need, byHost);
   }
 
   private cached(hostId: string, need: string, ids: ReadonlySet<string>): TaskOverviewSessionFacts[] {
-    return [...(this.cache.get(hostId)?.values() ?? [])].filter(fact => ids.has(fact.agentId) || needKeyOf(fact.labels) === need);
+    return [...(this.hostCache(need, hostId)?.values() ?? [])].filter(fact => ids.has(fact.agentId) || needKeyOf(fact.labels) === need);
+  }
+
+  /** 丢掉一个需求的缓存（需求文件已删除）。 */
+  forget(need: string): void {
+    this.cache.delete(need);
+  }
+
+  /** 缓存中的会话数，测试用。 */
+  cacheSize(need?: string): number {
+    const needs = need ? [this.cache.get(need)] : [...this.cache.values()];
+    return needs.reduce((sum, byHost) => sum + [...(byHost?.values() ?? [])].reduce((inner, map) => inner + map.size, 0), 0);
+  }
+
+  /** 每轮采集后修剪：只留需求文件仍在引用、或带本需求标签的会话。 */
+  private prune(need: string, ids: ReadonlySet<string>) {
+    const byHost = this.cache.get(need);
+    if (!byHost) return;
+    for (const [hostId, map] of byHost) {
+      for (const [agentId, fact] of map) if (!ids.has(agentId) && needKeyOf(fact.labels) !== need) map.delete(agentId);
+      if (!map.size) byHost.delete(hostId);
+    }
+    if (!byHost.size) this.cache.delete(need);
   }
 
   /** 快照里的状态是新的；缓存里的待办、最后回复等在完整读取暂时失败时沿用。 */
-  private withCache(hostId: string, base: readonly TaskOverviewSessionFacts[], useCache: boolean): TaskOverviewSessionFacts[] {
-    const cache = useCache ? this.cache.get(hostId) : undefined;
+  private withCache(need: string, hostId: string, base: readonly TaskOverviewSessionFacts[], useCache: boolean): TaskOverviewSessionFacts[] {
+    const cache = useCache ? this.hostCache(need, hostId) : undefined;
     return base.map(fact => {
       const previous = cache?.get(fact.agentId);
       return previous
@@ -111,7 +137,7 @@ export class FactsCollector {
     if (service) {
       try {
         const local = await service.facts({ agentIds: wanted, need: file.need });
-        this.remember(self.id, local.sessions);
+        this.remember(file.need, self.id, local.sessions);
         facts.push(...local.sessions);
         localFound = local.sessions.map(fact => fact.agentId);
         hostStates.push({ hostId: self.id, name: self.name, state: 'ok', error: null, collectedAt: local.collectedAt });
@@ -137,7 +163,7 @@ export class FactsCollector {
       }
       try {
         const output = SessionFactsOutputSchema.parse(await this.port.remoteFacts(host.id, remaining, file.need));
-        this.remember(host.id, output.sessions);
+        this.remember(file.need, host.id, output.sessions);
         facts.push(...output.sessions);
         hostStates.push({ hostId: host.id, name: host.name, state: 'ok', error: null, collectedAt: output.collectedAt });
         continue;
@@ -149,11 +175,11 @@ export class FactsCollector {
           notes.set(host.id, '这台主机响应超时，显示上次采集的数据');
           continue;
         }
-        const old = isMissingRpc(error);
+        const old = isMissingRpcMethodError(error);
         try {
           const snapshots = await this.port.remoteAgents(host.id, file.need, remaining);
           const base = factsOutputFromSnapshots(snapshots.map(agent => agent.id), snapshots, host.id, at).sessions;
-          facts.push(...this.withCache(host.id, base, !old));
+          facts.push(...this.withCache(file.need, host.id, base, !old));
           hostStates.push({ hostId: host.id, name: host.name, state: old ? 'old-plugin' : 'partial', error: reason, collectedAt: at });
           notes.set(host.id, old ? OLD_PLUGIN_NOTE : '这台主机的会话事实读取失败，待办和最后回复显示上次采集的数据');
         } catch (listError) {
@@ -165,6 +191,7 @@ export class FactsCollector {
     }
     const unique = new Map<string, TaskOverviewSessionFacts>();
     for (const fact of facts) if (!unique.has(fact.agentId)) unique.set(fact.agentId, fact);
+    this.prune(file.need, wantedSet);
     return { facts: [...unique.values()], hosts: hostStates, notes };
   }
 
@@ -174,7 +201,7 @@ export class FactsCollector {
     try {
       const snapshots = await this.port.localAgents(file.need, wanted);
       const base = factsOutputFromSnapshots(snapshots.map(agent => agent.id), snapshots, self.id, at).sessions;
-      facts.push(...this.withCache(self.id, base, true));
+      facts.push(...this.withCache(file.need, self.id, base, true));
       hostStates.push({ hostId: self.id, name: self.name, state: 'partial', error: reason, collectedAt: at });
       notes.set(self.id, LOCAL_FALLBACK_NOTE);
       return base.map(fact => fact.agentId);

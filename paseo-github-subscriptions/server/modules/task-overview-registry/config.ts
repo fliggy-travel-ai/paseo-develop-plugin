@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { TaskOverviewThresholdsSchema, type TaskOverviewThresholds } from '../../../shared/task-overview.ts';
 
 /**
- * machine.json 的 `taskOverview` 区块。三个任务概览模块共用这一个区块：
- * 本文件是唯一定义处，告警模块（工单 5）要加字段时加在这里，不另登记同名区块。
+ * machine.json 的 `taskOverview` 区块：需求登记模块 `taskOverview.registry` 和告警模块 `taskOverview.alerts` 共用，
+ * 本文件是唯一定义处。会话事实采集模块 `taskOverview.sessions` 用独立的 `taskOverviewSessions` 区块。
  * 推导阈值的字段名和默认值同 `shared/task-overview.ts` 的 `TaskOverviewThresholdsSchema`。
  */
 export const TaskOverviewSectionSchema = TaskOverviewThresholdsSchema.extend({
@@ -17,6 +17,8 @@ export const TaskOverviewSectionSchema = TaskOverviewThresholdsSchema.extend({
   prMinRateRemaining: z.number().int().min(0).default(500),
   /** 读另一台主机会话事实的超时（毫秒）。 */
   remoteTimeoutMs: z.number().int().min(1000).max(30_000).default(5000),
+  /** 需求收尾（工作区名阶段为「已完成」）超过这么多天，删除需求文件。这是插件自己的数据保留期。 */
+  retentionDays: z.number().int().min(1).max(365).default(14),
   /** 告警模块：子会话上下文达到阈值、或上下文未知且运行超过 `unknownReviewMinutes` 时，给主会话发一次消息。 */
   alertContext: z.boolean().default(true),
   /** 告警模块：子会话卡住（运行中超过 `stuckMinutes` 没有活动）时，给主会话发一次消息。 */

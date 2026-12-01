@@ -215,6 +215,30 @@ try {
     mains: mains.size, main: views.main.status, pinned: pinnedView.status, other: views.other.status,
   });
 
+  // 任务概览订阅：用真实 subscribe，推完第一份视图后订阅保持打开；主会话登记后收到第二次推送。
+  type WatchedView = { status: string; revision: number };
+  const watchEvents: WatchedView[] = [];
+  let watchClosed: string | null = null;
+  const watchSubscription = connection.client.observePluginRpc(PLUGIN_ID, 'task-overview.watch', { workspaceId: mainWorkspace.id });
+  const stopWatch = watchSubscription.subscribe({
+    snapshot: () => {},
+    update: message => {
+      if (message.type === 'plugin.rpc.event') watchEvents.push((message.payload.event as { view: WatchedView }).view);
+      if (message.type === 'plugin.rpc.closed') watchClosed = message.payload.error ?? '订阅已关闭';
+    },
+  });
+  await watchSubscription.ready;
+  await waitFor(async () => watchEvents.length > 0, '任务概览订阅收到第一份视图');
+  assert.equal(watchEvents[0]!.status, 'not-registered');
+  const registeredOverview = await callTool(mcpSession(connection.mcp, mainAgent.id), 'task_overview_register', { title: '联调需求', tickets: [{ key: 't1', title: '联调工单' }] });
+  assert.equal(registeredOverview.isError, false, registeredOverview.text);
+  const secondPush = await waitFor(async () => watchEvents.find(view => view.status === 'ok') ?? false, '任务概览订阅收到登记后的第二次推送');
+  assert.equal(secondPush.revision, 1);
+  assert.equal(watchClosed, null, '订阅没有在第一份视图后关闭');
+  stopWatch();
+  await watchSubscription.release();
+  record('任务概览订阅：真实 subscribe 推完第一份视图后保持打开，主会话用工具登记后收到第二次推送', { pushes: watchEvents.length });
+
   const pollAfterSubscribe = await pollNow();
   assert.equal(pollAfterSubscribe.subscriptions.length, 1);
   addComment();
