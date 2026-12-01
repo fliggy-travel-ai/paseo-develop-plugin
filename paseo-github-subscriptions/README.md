@@ -75,6 +75,84 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 - **部署**：`node --experimental-strip-types scripts/deploy.ts --role main|provider|compat --ref <标签或提交> [--install] [--reload] [--keep-backups <数量>]`。重载前检查旧实例和新实例托管的 Provider 有没有运行中轮次，有就停止。目标目录的现有角色与目标角色不同时停止；确认变更后可加 `--change-role`。`compat` 保持角色文件为 null。新版本放到位后按修改时间从新到旧保留最近 3 份 `.prev-*` 备份（可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 调整）并删除多余备份。
 - **提交前扫描**：`npm run scan`（已包含在 `npm run check`），命中邮箱、Apple 隐藏邮箱、webhook 地址或令牌格式时失败。测试数据所在行写 `scan-allow`。
 
+## 任务概览模块
+
+主会话任务概览（fliggy-travel-ai/deepseek-harness#2643）由三个主实例模块组成。三个模块都默认开启，两台主机都运行。用户行为见 OVERVIEW「主会话任务概览」，推导和告警规则见 [docs/task-overview.md](docs/task-overview.md)。
+
+| 模块 | 职责 |
+|---|---|
+| `taskOverview.sessions` | 订阅本机会话时间线，采集待办、活动时间、失败计数、最后回复和上下文；提供主机间 RPC 和本机服务 `MainServices.taskOverviewSessions` |
+| `taskOverview.registry` | 给主会话注入 `task_overview_register`、`task_overview_update`、`task_overview_get`；保存需求文件；汇总两台主机的会话事实并推导视图；写事件；读主会话登记的合并请求状态 |
+| `taskOverview.alerts` | 上下文和卡住告警；主会话登记的「需要你」进入人工待办并播报。依赖 `taskOverview.registry`，它没运行时本模块启动失败 |
+
+关闭：在 `machine.json` 的 `modules` 中把对应模块设为 `false`。关闭 `taskOverview.sessions` 时，登记模块对本机会话降级为只读快照（没有待办和最后回复），本机标“部分数据”。
+
+### `machine.json` 区块
+
+`taskOverview`：登记模块和告警模块共用，定义在 `server/modules/task-overview-registry/config.ts`。
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `stuckMinutes` | 15 | 运行中会话多少分钟没有活动算卡住 |
+| `smartZoneTokens` | 500000 | smart zone 的 token 数 |
+| `contextWindowFraction` | 0.8 | 已知窗口上限时，占用达到上限的这个比例也算接近 smart zone |
+| `unknownReviewMinutes` | 45 | 上下文未知的会话运行超过这个时间，提示人工检查 |
+| `loopFailedCalls` | 3 | 同名工具连续失败且错误相同的次数 |
+| `loopCompactions`、`loopCompactionWindowMinutes` | 2、30 | 时间窗内压缩上下文的次数 |
+| `activePollSeconds` | 10 | 有界面订阅时重新推导的间隔 |
+| `idlePollSeconds` | 60 | 没有订阅时后台推导、写事件的间隔 |
+| `prPollMinutes` | 5 | 读合并请求状态的间隔 |
+| `prMinRateRemaining` | 500 | GitHub 剩余请求数低于它时跳过合并请求读取 |
+| `remoteTimeoutMs` | 5000 | 读另一台主机会话事实的超时 |
+| `retentionDays` | 14 | 需求收尾（工作区名阶段为「已完成」）后保留需求文件的天数，过期后删除 |
+| `alertContext`、`alertStuck`、`needYouSpeech` | true | 告警和播报开关 |
+
+`taskOverviewSessions`：采集模块专用。
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `maxSubscriptions` | 60 | 同时订阅时间线的会话数上限。超出时先跟踪运行中的会话，再按最近活动排序 |
+
+区块不合法时只停用依赖它的模块。
+
+### 需求文件
+
+- 位置：`$PASEO_HOME/github-subscriptions/task-overview/needs/<需求单号>.json`，只在主会话所在主机。目录 0700，文件 0600，原子替换写入。
+- 内容：`version`、`revision`、需求字段、工单、关联、登记的状态、交接、验收轮次、按仓库阶段、退回、兜圈子登记、告警记录、`opId` 去重记录、事件（最多 500 条）、各设备的默认选中记录。
+- `revision` 只在主会话用工具写入时加 1。插件推导写入事件、`lastStage`、`closedAt`、告警记录和默认选中记录时不改。
+- 收尾：工作区名阶段为「已完成」时写入 `closedAt`；`closedAt` 超过 `retentionDays` 后删除文件。
+- 默认选中记录的键是“工作区:设备”。设备键由客户端生成，保存在客户端本地存储。
+- 文件损坏时：报错并保留原文件，停止写这个需求，界面显示原因。修好文件后立即恢复，不需要重载。
+- 会话事实只在内存中，不写盘。
+
+### RPC 和订阅
+
+| 名称 | 类型 | 用途 |
+|---|---|---|
+| `task-overview.view` | RPC | 右侧栏的完整视图，输入 `workspaceId` |
+| `task-overview.watch` | 订阅 | 订阅开始时先推完整视图，然后保持连接，之后视图变化时推。Paseo 重连后自动重新订阅 |
+| `task-overview.events` | RPC，只读 | 复盘读取事件，输入 `need`、可选 `since`。在 `scripts/rpc-lib.ts` 的允许列表中 |
+| `task-overview.session-facts` | RPC，主机间 | 读本机会话事实，输入 `agentIds`、可选 `need` |
+| `task-overview.mark-explorer-default` | RPC | 界面记下“本设备已为这个工作区自动选中过”，键为“工作区:设备” |
+| `task-overview.request-link` | RPC | 界面“补关联”：只给主会话发消息，不改数据 |
+
+RPC 名只能用小写字母、数字、点和短横线（Paseo 的命名规则），所以前缀是 `task-overview.`。模块 ID 不受这条规则限制。
+
+### 两台主机一起升级
+
+两台主机的插件要部署同一提交。原因：
+
+- 人工待办增加了待办类型 `need`，旧版插件不认识，跨主机读取待办总览会失败。
+- 另一台主机是旧版时，没有 `task-overview.session-facts`。任务概览只能读对方的会话快照，标 `old-plugin`，卡片写“这台主机未安装新版插件”，没有待办和最后回复。
+
+部署影响：自动选中记录的键改为“工作区:设备”后，旧记录不再匹配。部署后，已自动选中过的主会话工作区在每台设备上会再自动选中一次。
+
+### 守护进程联调
+
+`npm run test:daemon` 中包含任务概览会话事实的核对：固定 Provider 的 `todo` 指令输出一条待办和一次上下文用量，联调读回待办、上下文、活动时间和最后回复。
+
+联调要监听本机端口，隔离用户的会话不能监听本机端口。所以联调必须在主会话工作区的 Paseo 终端中运行。
+
 ## 开发检查
 
 在本目录执行：
