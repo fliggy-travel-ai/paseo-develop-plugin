@@ -25,7 +25,7 @@ export function ensureAcpCommand(command: readonly string[]): readonly [string, 
 }
 
 /**
- * 按配置创建 Antigravity Provider 注册对象（套用 Paseo 0.17 内置的 ACP 实现，见 ./acp/）。
+ * 按配置创建 Antigravity Provider 注册对象（套用 Paseo 0.18 内置的 ACP 实现，见 ./acp/）。
  * 不写死邮箱、账号名或机器路径；Provider ID 从配置原样读取以保持已有会话可恢复。
  * env（HOME、代理等）由守护进程按 Paseo 配置的 `agents.providers[id].env` 注入 launch，这里不需要传。
  */

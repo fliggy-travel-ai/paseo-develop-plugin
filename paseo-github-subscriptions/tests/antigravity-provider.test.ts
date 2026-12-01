@@ -161,7 +161,7 @@ test('providers.antigravity：按配置注册多个账号，保持 antigravity-c
   assert.deepEqual(created.command, ['agy-paseo', 'acp', '--disable-telemetry']);
   const noLaunchStatus = await created.status!({ launch: undefined } as never);
   assert.equal(noLaunchStatus.available, false);
-  assert.match((noLaunchStatus as { diagnostic?: string }).diagnostic ?? '', /Antigravity 1\.5\.0/);
+  assert.match((noLaunchStatus as { diagnostic?: string }).diagnostic ?? '', /Antigravity 1\.5\.1/);
 });
 
 test('providers.antigravity：旧插件仍启用时跳过对应账号并标记模块出错', () => {
@@ -424,4 +424,37 @@ test('注册时迁移失败（config.json 目录不可写）不注册该账号�
   } finally {
     chmodSync(root, 0o700);
   }
+});
+
+test('0.18 同步：status 校验 agy 版本并报告 SSH 登录来源（隔离环境与低版本拦截）', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'ghsub-agy-ver-'));
+  const stubPath = join(tempDir, 'agy-stub');
+  writeFileSync(stubPath, '#!/bin/sh\necho "1.5.20"\n', 'utf8');
+  chmodSync(stubPath, 0o755);
+
+  const created = createAntigravityProvider({
+    providerId: 'antigravity-cy517',
+    label: 'Antigravity · 账号一',
+    command: [stubPath, 'acp', '--disable-telemetry'],
+  });
+  const okWithSsh = await created.status!({
+    launch: { command: stubPath, args: ['acp', '--disable-telemetry'], env: { SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22' }, resolved: true },
+  } as never);
+  assert.equal(okWithSsh.available, true);
+  assert.match((okWithSsh as { diagnostic?: string }).diagnostic ?? '', /SSH session: yes \(SSH_CONNECTION\)/);
+
+  const okWithoutSsh = await created.status!({
+    launch: { command: stubPath, args: ['acp', '--disable-telemetry'], env: {}, resolved: true },
+  } as never);
+  assert.equal(okWithoutSsh.available, true);
+  assert.match((okWithoutSsh as { diagnostic?: string }).diagnostic ?? '', /SSH session: no/);
+
+  const oldStub = join(tempDir, 'agy-old');
+  writeFileSync(oldStub, '#!/bin/sh\necho "1.5.0"\n', 'utf8');
+  chmodSync(oldStub, 0o755);
+  const tooOld = await created.status!({
+    launch: { command: oldStub, args: ['acp'], env: {}, resolved: true },
+  } as never);
+  assert.equal(tooOld.available, false);
+  assert.match((tooOld as { diagnostic?: string }).diagnostic ?? '', /older than 1\.5\.1/);
 });

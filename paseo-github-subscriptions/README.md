@@ -18,7 +18,7 @@
 
 Provider 额度查询工具模块（`providers.quotaTool`）默认启用，通过 `agent.open.before` 向会话注入只读 MCP 工具 `provider_quotas`，并注册只读 RPC `providers.quotas.local` 与 `providers.quotas.fleet`。调用方无需指定主机，也不提供 `minRemainingPct` 参数（共享窗口低于 `1%` 判为 `blocked`，`1%` 及以上判为 `ok`）：工具并行采集本机与所有已配对在线主机的 Provider 额度、magpie 代理上游池及运行中会话数，离线或查询失败的主机显式报错；所有账号按不透明哈希键 `accountKey`（不含明文邮箱或凭据，身份无法确认时按主机隔离）跨主机去重。默认隐藏不可用/已耗尽账号与同一账号下的不可用主机条目（传 `includeUnavailable: true` 可查看全部）。MCP 工具 `provider_quotas` 返回高压缩 Markdown 表格（顶部一行给出主机别名 `H1`/`H2` 对应的 `serverId` 与状态，下表按推荐度列出账号并省略冗余标记，不附带冗余 JSON）；RPC `providers.quotas.fleet` 保留结构化 JSON 供脚本和程序调用。可在 `machine.json` 的 `modules` 中设置 `"providers.quotaTool": false` 关闭。
 
-实现使用 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol` 的 0.17.1 版本。清单使用最低版本要求 `>=0.17.0`：Antigravity 多账号模块套用 0.17 内置 Antigravity Provider 的 ACP 实现（`runAcpProvider`），旧版本没有这套接口。已用 Paseo 0.17.1（应用与 npm 包同版本）检查实际构建和加载；后续版本的接口兼容性仍需实测。
+实现使用 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol` 的 0.18.2 版本。清单使用最低版本要求 `>=0.18.0`：Antigravity 多账号模块套用 0.18 内置 Antigravity Provider 的 ACP 实现（`runAcpProvider` 与按模型读取思考等级 `perModelThinkingOptions`），旧版本没有这套行为。已用 Paseo 0.18.2（应用与 npm 包同版本）检查实际构建和加载；后续版本的接口兼容性仍需实测。
 
 核对过的 npm 0.15.0–0.15.3 未提供在线文档所示的 subscription API。因此客户端通过一个共用 store 每五秒读取一次 snapshot RPC。胶囊和侧边栏共用刷新，不要求用户打开插件页面。客户端使用 React Native 原语；TypeScript 不引入 DOM 库。
 
