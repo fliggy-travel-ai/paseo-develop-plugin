@@ -64,6 +64,19 @@ test('windowPaceHint 与 accountAllocationHint：区分 prefer / normal / thrott
   assert.equal(accountAllocationHint(mixed, true, false), 'prefer');
   assert.equal(accountAllocationHint([{ remainingPct: 0, hint: 'avoid' }], false, true), 'normal');
   assert.equal(accountAllocationHint([], false, false), 'unknown');
+
+  // Antigravity 分模型族聚合：组内取最差（如 gemini-weekly=throttle 与 gemini-5h=normal 得 throttle），组间取最佳
+  assert.equal(accountAllocationHint([
+    { id: 'gemini-weekly', label: 'Gemini wk', remainingPct: 15, hint: 'throttle' },
+    { id: 'gemini-5h', label: 'Gemini 5h', remainingPct: 99, hint: 'normal' },
+    { id: '3p-weekly', label: 'Claude and GPT wk', remainingPct: 0, hint: 'avoid' },
+  ], true, false), 'throttle');
+  // 当 Gemini weekly=0% 且 3P weekly=0% 时，即使 gemini-5h=99% 也不应掩盖双族均不可用
+  assert.equal(accountAllocationHint([
+    { id: 'gemini-weekly', label: 'Gemini wk', remainingPct: 0, hint: 'avoid' },
+    { id: 'gemini-5h', label: 'Gemini 5h', remainingPct: 99, hint: 'normal' },
+    { id: '3p-weekly', label: 'Claude and GPT wk', remainingPct: 0, hint: 'avoid' },
+  ], true, false), 'avoid');
 });
 
 test('resolveAccountKey：跨主机不同 providerId 的同一底层账号生成完全一致的脱敏键，不泄漏明文邮箱或密钥', () => withTempHome(({ home }) => {

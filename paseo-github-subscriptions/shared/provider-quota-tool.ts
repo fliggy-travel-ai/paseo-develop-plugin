@@ -241,9 +241,28 @@ const HINT_WORST_RANK: Record<QuotaPaceHint, number> = {
   unknown: 4,
 };
 
-/** 合并同账号各窗口的节奏建议；分模型池取最佳窗口，共享窗口取最差窗口。 */
+function windowFamilyForHint(window: Partial<Pick<QuotaWindowReport, 'id' | 'label'>>): 'gemini' | '3p' | null {
+  const id = (window.id ?? '').trim().toLowerCase();
+  if (/^gemini(?:$|-)/.test(id)) return 'gemini';
+  if (/^3p(?:$|-)/.test(id)) return '3p';
+  const text = `${window.id ?? ''} ${window.label ?? ''}`.toLowerCase();
+  if (text.includes('gemini')) return 'gemini';
+  if (text.includes('claude') || text.includes('gpt') || /\b3p\b/.test(text)) return '3p';
+  return null;
+}
+
+function worstPaceHint(windows: readonly Pick<QuotaWindowReport, 'hint'>[]): QuotaPaceHint {
+  const rated = windows.filter(window => window.hint !== 'unknown');
+  if (rated.length === 0) return 'unknown';
+  return rated.reduce<QuotaPaceHint>(
+    (worst, window) => (HINT_WORST_RANK[window.hint] < HINT_WORST_RANK[worst] ? window.hint : worst),
+    'prefer',
+  );
+}
+
+/** 合并同账号各窗口的节奏建议；分模型池取最佳窗口（含模型族时先组内取最差再组间取最佳），共享窗口取最差窗口。 */
 export function accountAllocationHint(
-  windows: readonly Pick<QuotaWindowReport, 'remainingPct' | 'hint'>[],
+  windows: readonly (Pick<QuotaWindowReport, 'remainingPct' | 'hint'> & Partial<Pick<QuotaWindowReport, 'id' | 'label'>>)[],
   pooled: boolean,
   payableCredit: boolean,
 ): QuotaPaceHint {
@@ -252,17 +271,27 @@ export function accountAllocationHint(
   }
   if (windows.length === 0) return 'unknown';
   if (pooled) {
+    const hasFamily = windows.some(window => windowFamilyForHint(window) !== null);
+    if (hasFamily) {
+      const groups = new Map<'gemini' | '3p' | 'other', Array<Pick<QuotaWindowReport, 'hint'>>>();
+      for (const window of windows) {
+        const family = windowFamilyForHint(window) ?? 'other';
+        const bucket = groups.get(family) ?? [];
+        bucket.push(window);
+        groups.set(family, bucket);
+      }
+      const groupHints = [...groups.values()].map(worstPaceHint);
+      return groupHints.reduce<QuotaPaceHint>(
+        (best, hint) => (HINT_BEST_RANK[hint] < HINT_BEST_RANK[best] ? hint : best),
+        'avoid',
+      );
+    }
     return windows.reduce<QuotaPaceHint>(
       (best, window) => (HINT_BEST_RANK[window.hint] < HINT_BEST_RANK[best] ? window.hint : best),
       'avoid',
     );
   }
-  const rated = windows.filter(window => window.hint !== 'unknown');
-  if (rated.length === 0) return 'unknown';
-  return rated.reduce<QuotaPaceHint>(
-    (worst, window) => (HINT_WORST_RANK[window.hint] < HINT_WORST_RANK[worst] ? window.hint : worst),
-    'prefer',
-  );
+  return worstPaceHint(windows);
 }
 
 export function concurrencyLoadFor(runningSessions: number | null, target: number): ConcurrencyLoad {
