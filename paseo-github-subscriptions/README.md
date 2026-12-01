@@ -81,7 +81,7 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 
 | 模块 | 职责 |
 |---|---|
-| `taskOverview.sessions` | 订阅本机会话时间线，采集待办、活动时间、失败计数、最后回复和上下文；提供主机间 RPC 和本机服务 `MainServices.taskOverviewSessions` |
+| `taskOverview.sessions` | 订阅已登记需求关联的会话和最近活动的带标签会话的时间线，采集待办、活动时间、失败计数、最后回复和上下文；提供主机间 RPC 和本机服务 `MainServices.taskOverviewSessions` |
 | `taskOverview.registry` | 给主会话注入 `task_overview_register`、`task_overview_update`、`task_overview_get`；保存需求文件；汇总两台主机的会话事实并推导视图；写事件；读主会话登记的合并请求状态 |
 | `taskOverview.alerts` | 上下文和卡住告警；主会话登记的「需要你」进入人工待办并播报。依赖 `taskOverview.registry`，它没运行时本模块启动失败 |
 
@@ -112,6 +112,9 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 | 字段 | 默认 | 含义 |
 |---|---|---|
 | `maxSubscriptions` | 60 | 同时订阅时间线的会话数上限。超出时先跟踪运行中的会话，再按最近活动排序 |
+| `recentActivityDays` | 3 | 只按 `need`/`issue` 标签跟踪的会话，最近活动要在这么多天内。已登记需求关联的会话不受这个限制 |
+
+Provider 已停用或不可用的会话不订阅、不补读、不记日志，会话事实标 `providerUnavailable`。同一个会话的同一种读取失败，日志只记一次。规则见 [docs/task-overview.md](docs/task-overview.md#4-会话事实采集)。
 
 区块不合法时只停用依赖它的模块。
 

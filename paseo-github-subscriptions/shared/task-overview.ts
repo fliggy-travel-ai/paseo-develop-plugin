@@ -503,6 +503,8 @@ export const TaskOverviewSessionFactsSchema = z.object({
   context: SessionContextSchema,
   /** 采集时间。 */
   collectedAt: z.string(),
+  /** 为 true 时会话的 Provider 已停用或不可用：不订阅、不补读，没有待办和最后回复。 */
+  providerUnavailable: z.boolean().optional(),
 });
 export type TaskOverviewSessionFacts = z.infer<typeof TaskOverviewSessionFactsSchema>;
 

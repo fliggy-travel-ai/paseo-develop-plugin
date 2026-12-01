@@ -152,7 +152,8 @@
     "offlineMinutes": 120
   },
   "taskOverviewSessions": {
-    "maxSubscriptions": 60
+    "maxSubscriptions": 60,
+    "recentActivityDays": 3
   },
   "taskOverview": {
     "stuckMinutes": 15,
