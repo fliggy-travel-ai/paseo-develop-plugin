@@ -61,10 +61,74 @@ description: 开发自动化插件每次改动、部署或 Paseo 升级后做真
 
 ### 5. GitHub 订阅、问答、待办、心跳、定时任务与容量
 
-涉及模块：`github`、`answer.*`、`todo*`、`heartbeats`、`schedules.workspaces`、`dispatch.finalize`、`capacity.mainSessions`、`ops.hostDisk`。
+涉及模块：`github`、`answer.*`、`todo*`、`heartbeats`、`schedules.workspaces`、`dispatch.finalize`、`capacity.mainSessions`、`ops.hostDisk`。任务概览见第 6 节。
 
 - 除 `modules.status` 外，运行 `scripts/rpc.ts <模块快照方法> '{}'` 核对状态字段与目标行为一致；
 - 涉及跨主机转发的功能（问答在场判定、待办总览、停滞会话、侧栏状态），必须核对两台主机部署的提交号相同，并在发起端验证远端数据已真实汇聚。
+
+### 6. 主会话任务概览
+
+涉及模块：`taskOverview.sessions`、`taskOverview.registry`、`taskOverview.alerts`，以及 `client/task-overview/`。规则见 [任务概览模块规则](../../../paseo-github-subscriptions/docs/task-overview.md)。
+
+准备：
+
+- 选一个真实需求的主会话。它要带 `role=main` 和 `need=<单号>` 标签，工作区名是 `<单号>【<阶段>】<需求名>`。
+- 子会话至少有：
+  - Mac mini 上一个 Claude 会话；
+  - MacBook 上一个 Codex 会话和一个 Antigravity 会话；
+  - 条件允许时加一个云端会话。
+- 每个子会话都带同一个 `need` 标签。
+- 下文 `<号>` 指需求单号。
+
+步骤：
+
+1. **两台主机提交相同，模块在运行**：
+   - 在两台主机分别核对 `.deployment.json` 的 `commit` 相同。
+   - 在两台主机分别运行 `scripts/rpc.ts modules.status '{}'`，确认三个模块都是 `running`。两台主机提交不同时停止验收（人工待办的新类型 `need` 会让旧版主机读失败）。
+2. **工具注入和权限**：
+   - 主会话的工具列表有 `task_overview_register`、`task_overview_update`、`task_overview_get`。
+   - 子会话没有这三个工具；如有，调用写工具应返回“只有带 role=main 标签的主会话可以登记任务概览”。
+   - 总协调会话调用写工具被拒绝。
+3. **登记和需求文件**：
+   - 主会话调用 `task_overview_register` 登记至少 3 个工单，其中一条依赖。返回中有版本号、工单数和依赖数。
+   - 再登记一次成环的依赖，返回“依赖成环”，并写出任务名称。
+   - 在主会话所在主机运行 `stat -f '%Lp' "$PASEO_HOME/github-subscriptions/task-overview/needs"` 得到 `700`；对 `<号>.json` 运行同一命令得到 `600`。
+4. **会话事实**：主会话调用 `task_overview_get`，`include` 填 `["sessions","context"]`。逐个子会话核对：
+   - 状态：与 `paseo ls --json` 一致。
+   - 待办和“现在在做”：
+     - Claude 写进行中项的描述；
+     - Codex 写进行中项的文字；
+     - Antigravity 标“推测”；
+     - 云端会话写“这个会话没有待办清单”。
+   - 上下文数字和来源：与 `paseo inspect <会话> --json` 的上下文用量一致。
+   - 最后活动时间：在会话最近一次输出之后。
+   - MacBook 上的子会话数据完整，主机状态都是 `ok`，没有“部分数据”。
+5. **右侧栏（桌面版，两台主机各验一次）**：
+   - 打开主会话工作区。右侧栏自动展开，并选中「任务概览」。
+   - 改选「文件」，用 Paseo 自带按钮收起再打开，仍是「文件」。
+   - 重启 Paseo 应用后再打开这个工作区，不再自动改选。
+   - 在同一工作区切到子会话标签，「任务概览」内容不变。
+   - 标题栏按钮的数字等于卡点中「需要你」加「在等你」的条数。
+   - 子会话卡片的「打开会话」能跳到另一台主机的会话。
+   - 录 GIF 交给主会话核对界面。
+6. **手机**：
+   - 打开主会话工作区，右侧栏不自动打开。
+   - 手动打开 Explorer 能看到「任务概览」，默认是列表视图。
+7. **「需要你」和人工待办**：
+   - 主会话对一个工单登记 `ticket.state`，`state` 填 `blocked`，`blockedNeeds` 填一句话。
+   - 一个推导周期内（默认 60 秒）：
+     - 人工待办出现“需要你”一条；
+     - 在线模式下播报一次；
+     - 卡点列表和标题栏数字加 1。
+   - 再登记 `state` 为 `auto`，这条待办移出。
+8. **事件**：
+   - 运行 `scripts/rpc.ts task-overview.events '{"need":"<号>"}'`，结果中有第 3 步和第 7 步产生的事件。
+   - 事件文字用任务名称和会话名称，不含命令或错误原文。
+9. **告警**（只在一台主机验）：
+   - 在该主机 `machine.json` 的 `taskOverview` 区块临时把 `smartZoneTokens` 设为低于某个运行中子会话当前占用的值，然后重载插件。
+   - 主会话应收到一条「【任务概览告警】」消息，等两个推导周期后不再重复。
+   - 改回原值并重载，确认 `modules.status` 恢复正常。
+10. **日志**：两台主机本次重载后，`paseo plugin logs github-subscriptions` 没有任务概览相关的报错。
 
 ## 验收报告格式
 

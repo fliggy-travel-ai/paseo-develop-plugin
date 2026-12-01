@@ -45,7 +45,7 @@ npm run vendor:check     # Paseo 升级后比较复制的内置插件文件
 
 - 需求和缺陷记在 DSH 仓库的 Issue。本仓库的 PR、提交和 `plans/` 文件用 `fliggy-travel-ai/deepseek-harness#<号>` 引用同一单号。
 - DSH 复盘或总协调巡检决定改插件时，直接在本仓库修改、合并并部署。DSH 仓库不保存插件源码副本。
-- 本仓库的接口有仓库外的消费方：总协调会话技能 super-agent 调用 `scripts/rpc.ts` 的方法并依赖会话标签 `role=main`、`need`、`dsh.lb`；DSH `dev-env-setup` 技能的 `deploy.sh` 安装本插件；DSH 各主会话按 `github_subscribe` 的工具描述订阅和发评论。改这些接口时，在同一需求中更新消费方，或在需求 Issue 中写明消费方要做的改动。
+- 本仓库的接口有仓库外的消费方：总协调会话技能 super-agent 调用 `scripts/rpc.ts` 的方法并依赖会话标签 `role=main`、`need`、`dsh.lb`；DSH `dev-env-setup` 技能的 `deploy.sh` 安装本插件；DSH 各主会话按 `github_subscribe` 的工具描述订阅和发评论；DSH `task-overview-report` 技能依赖三个任务概览工具（`task_overview_register`、`task_overview_update`、`task_overview_get`）的输入字段，复盘技能读 `task-overview.events`。改这些接口时，在同一需求中更新消费方，或在需求 Issue 中写明消费方要做的改动。
 
 ## 插件约束
 
