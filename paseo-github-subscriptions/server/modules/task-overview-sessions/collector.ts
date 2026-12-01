@@ -100,6 +100,8 @@ const MAX_CACHE = 300;
 /** `facts` 为没有缓存的会话补读时最多等待的时间。 */
 const FACTS_BACKFILL_WAIT_MS = 3_000;
 const MAX_COMPACTIONS = 10;
+/** 已归档会话的快照缓存时间。归档后快照几乎不变，不必每次都重读。 */
+export const ARCHIVED_CACHE_MS = 5 * 60_000;
 /** 云端会话 Provider 不推送待办条目。 */
 export const CLOUD_SESSION_PROVIDER = 'cloud-session';
 
@@ -156,20 +158,27 @@ export function firstParagraph(text: string): string {
 
 const later = (a: string | null, b: string | null): string | null => (!a ? b : !b ? a : a >= b ? a : b);
 
-/** 上下文：有窗口占用时来源为 provider；只有输入 token 时为 estimate-input；都没有时为 unknown。 */
+/**
+ * 上下文：有窗口占用时来源为 provider；只有输入 token 时为 estimate-input；都没有时为 unknown。
+ * unknown 时区分原因：有用量记录但没有 token 数为 not-reported（Provider 不报告用量）；
+ * 没有用量记录为 no-data（本轮结束前暂时没有数据，例如守护进程重启后）。
+ */
 export function contextOf(usage: TrackedAgent['lastUsage']): SessionContext {
   if (usage?.contextWindowUsedTokens !== undefined && usage.contextWindowUsedTokens >= 0) {
     return { source: 'provider', usedTokens: usage.contextWindowUsedTokens,
       ...(usage.contextWindowMaxTokens && usage.contextWindowMaxTokens > 0 ? { maxTokens: usage.contextWindowMaxTokens } : {}) };
   }
   if (usage?.inputTokens !== undefined && usage.inputTokens >= 0) return { source: 'estimate-input', usedTokens: usage.inputTokens };
-  return { source: 'unknown' };
+  return { source: 'unknown', unknownReason: usage ? 'not-reported' : 'no-data' };
 }
 
-export function isWorking(agent: Pick<TrackedAgent, 'status' | 'activeTurn' | 'backgroundWork'>): boolean {
+/**
+ * 是否在运行：只看状态和当前这一轮。后台任务（例如等 CI 的监视进程）不算，
+ * 否则会话在等 CI 时会被判为“卡住”。
+ */
+export function isWorking(agent: Pick<TrackedAgent, 'status' | 'activeTurn'>): boolean {
   if (agent.status === 'error' || agent.status === 'closed') return false;
-  const background = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
-  return agent.status === 'running' || agent.status === 'initializing' || Boolean(agent.activeTurn) || background > 0;
+  return agent.status === 'running' || agent.status === 'initializing' || Boolean(agent.activeTurn);
 }
 
 /** 由会话快照和时间线缓存组成会话事实。 */
@@ -219,6 +228,8 @@ export class SessionFactsCollector {
   private readonly tracked = new Map<string, Tracked>();
   private readonly wanted = new Map<string, number>();
   private readonly backfills = new Map<string, Promise<void>>();
+  /** 不在会话列表中的已归档会话：编号 → 快照和读取时间。 */
+  private readonly archived = new Map<string, { agent: TrackedAgent; at: number }>();
   private readonly pending = new Set<Promise<unknown>>();
   private hostIdValue: string | null = null;
   private stopWatching: (() => Promise<void> | void) | null = null;
@@ -267,6 +278,13 @@ export class SessionFactsCollector {
     return this.started;
   }
 
+  private rememberArchived(agent: TrackedAgent, at: number) {
+    this.archived.delete(agent.id);
+    this.archived.set(agent.id, { agent, at });
+    // 按写入顺序删掉最旧的，最多保留 MAX_CACHE 个。
+    while (this.archived.size > MAX_CACHE) this.archived.delete(this.archived.keys().next().value!);
+  }
+
   /** 被跟踪的会话编号（测试和状态显示用）。 */
   trackedIds(): string[] {
     return [...this.tracked.keys()];
@@ -290,7 +308,13 @@ export class SessionFactsCollector {
     await Promise.all([...ids].map(async id => {
       let agent = this.agents.get(id) ?? null;
       if (!agent) {
-        try { agent = await this.port.fetchAgent(id); } catch { agent = null; }
+        const cached = this.archived.get(id);
+        if (cached && nowMs - cached.at < ARCHIVED_CACHE_MS) agent = cached.agent;
+        else {
+          try { agent = await this.port.fetchAgent(id); } catch { agent = null; }
+          if (agent?.archivedAt) this.rememberArchived(agent, nowMs);
+          else this.archived.delete(id);
+        }
       }
       if (!agent) { missing.push(id); return; }
       found.push(agent);

@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { Pressable, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 import { SESSION_STATE_LABELS, type SessionCard, type Tone } from '../../shared/task-overview.ts';
 import { usePanel } from './context.ts';
-import { ago, sessionStateColor, tint, tokens, toneColor, type Colors, type LineTone } from './format.ts';
+import { isHttpsUrl } from '../../shared/task-overview.ts';
+import { ago, contextUnknownText, openAgentPlan, sessionStateColor, tint, tokens, toneColor, type Colors, type LineTone } from './format.ts';
 
 /** 任务概览的小部件：状态牌、进度条、进度环、折叠框、按钮、子会话卡片。 */
 
@@ -106,7 +107,7 @@ export function SmallButton({ label, onPress, tone, disabled }: { label: string;
 
 export function LinkText({ label, url }: { label: string; url: string | null | undefined }) {
   const { c, openUrl } = usePanel();
-  if (!url) return null;
+  if (!isHttpsUrl(url)) return null;
   return (
     <Text accessibilityRole="link" onPress={() => openUrl(url)} style={{ color: c.accent, fontSize: FONT.small }}>
       {label}
@@ -162,7 +163,7 @@ function ContextLine({ card }: { card: SessionCard }) {
       <View style={{ gap: 4 }}>
         <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
           <Text style={muted(c)}>上下文</Text>
-          <Text style={muted(c)}>上下文未知：这个 Provider 不报告用量</Text>
+          <Text style={[muted(c), { flex: 1 }]}>{contextUnknownText(ctx.unknownReason)}</Text>
         </View>
         {ctx.needsManualCheck ? <Hint tone="warn" text="运行已久且上下文未知：请主会话人工检查一次" /> : null}
       </View>
@@ -184,13 +185,14 @@ function ContextLine({ card }: { card: SessionCard }) {
 const TODO_SHOWN = 7;
 
 export function SessionCardView({ card, extra }: { card: SessionCard; extra?: ReactNode }) {
-  const { c, now, hostName, cards, navigation, select, tickets } = usePanel();
+  const { c, now, hostName, cards, navigation, clientHostId, select, tickets } = usePanel();
   const faded = card.lifecycle !== 'active';
   const stateColor = sessionStateColor(c, card.state);
   const stateLabel = card.pendingPermissions > 0 ? '等待审批' : card.pendingQuestions > 0 ? '等待回答' : SESSION_STATE_LABELS[card.state];
   const replacer = card.replacedBy ? cards.get(card.replacedBy)?.title ?? '接替会话' : null;
   const otherTickets = card.tickets.length > 1 ? card.tickets.length - 1 : 0;
-  const open = navigation ? () => navigation.openAgent({ agentId: card.agentId, serverId: card.hostId }) : null;
+  const plan = openAgentPlan(navigation, card.agentId, card.hostId, clientHostId);
+  const open = plan.kind === 'open' && navigation ? () => navigation.openAgent(plan.input) : null;
   const todo = card.todo;
   return (
     <View style={{ borderWidth: 1, borderColor: c.border, borderRadius: 7, backgroundColor: c.surface0, padding: 9, gap: 6, opacity: faded ? 0.55 : 1 }}>
@@ -252,6 +254,7 @@ export function SessionCardView({ card, extra }: { card: SessionCard; extra?: Re
         <Hint tone="warn" text={`在等你：${card.pendingQuestions} 个问题待回答`} action={open ? <SmallButton label="去回答" tone="primary" onPress={open} /> : null} />
       ) : null}
       {card.factsNote ? <Text style={muted(c, FONT.tiny)}>{card.factsNote}</Text> : null}
+      {plan.kind === 'cross-host-unsupported' ? <Text style={muted(c, FONT.tiny)}>这个会话在{hostName(card.hostId)}；当前客户端不能跳到其他主机，请切到该主机后打开。</Text> : null}
       <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         {otherTickets ? card.tickets.filter(key => tickets.has(key)).slice(0, 3).map(key => (
           <Text key={key} onPress={() => select(key)} style={{ color: c.accent, fontSize: FONT.tiny }}>{tickets.get(key)!.title}</Text>

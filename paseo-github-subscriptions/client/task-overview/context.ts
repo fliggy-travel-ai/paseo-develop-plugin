@@ -16,6 +16,8 @@ export interface PanelContextValue {
   selected: string | null;
   select(key: string): void;
   navigation: PluginSurfaceProps['navigation'];
+  /** 本客户端所在主机的 serverId；不知道时为 null。 */
+  clientHostId: string | null;
   store: Pick<TaskOverviewStore, 'requestLink'>;
   openUrl(url: string): void;
 }
