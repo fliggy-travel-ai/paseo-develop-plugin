@@ -7,6 +7,7 @@ const permitted = new Set([
   'providers.quotas.local', 'providers.quotas.fleet',
   'browser.snapshot', 'browser.usage.snapshot', 'antigravity.snapshot', 'claude-accounts.snapshot',
   'subscriptions.snapshot', 'quiet.snapshot', 'defaults.snapshot', 'modules.status', 'workspace-status.snapshot',
+  'task-overview.events',
 ]);
 export function parseRpcArgs(args: string[]) {
   if (args.length !== 2 || !permitted.has(args[0]!)) throw Error('只允许指定的 RPC 或只读 snapshot');

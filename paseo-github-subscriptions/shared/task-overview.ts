@@ -370,7 +370,7 @@ export const AlertRecordSchema = z.object({ firstAt: z.string(), notifiedAt: z.s
 export const TaskOverviewNeedFileSchema = z.object({
   version: z.literal(TASK_OVERVIEW_NEED_FILE_VERSION),
   need: z.string().regex(/^\d{1,9}$/),
-  /** 每次写入加 1。 */
+  /** 主会话每次用工具写入加 1。插件推导写入的事件、`lastStage` 和 `explorerDefaults` 不加，避免后台推导让 `baseRevision` 失效。 */
   revision: z.number().int().nonnegative(),
   createdAt: z.string(),
   updatedAt: z.string(),
