@@ -21,6 +21,7 @@ import { heartbeatsModule } from './heartbeats/index.ts';
 import { scheduleWorkspacesModule } from './schedule-workspaces/index.ts';
 import { hostDiskModule } from './ops-host-disk/index.ts';
 import { workspaceStatusModule } from './workspace-status/index.ts';
+import { taskOverviewSessionsModule } from './task-overview-sessions/index.ts';
 
 /**
  * 全部模块，按注册顺序排列（与整合前一致：云端会话最先注册）。
@@ -49,4 +50,5 @@ export const MODULES: readonly Module<any>[] = [
   scheduleWorkspacesModule,
   hostDiskModule,
   workspaceStatusModule,
+  taskOverviewSessionsModule,
 ];

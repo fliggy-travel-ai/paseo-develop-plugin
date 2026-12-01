@@ -159,6 +159,27 @@ export function fixtureProvider(): ProviderRegistration {
               });
               return;
             }
+            if (text === "todo") {
+              // 任务概览联调：一条待办（含进行中）和一次上下文用量。
+              emit({
+                type: "timeline.item",
+                sessionId,
+                item: {
+                  id: randomUUID(),
+                  type: "todo",
+                  items: [
+                    { text: "读需求", completed: true, status: "completed" },
+                    { text: "写实现", completed: false, status: "in_progress", activeForm: "正在写实现" },
+                  ],
+                },
+              });
+              emit({
+                type: "session.usage",
+                sessionId,
+                turnId,
+                usage: { inputTokens: 1200, contextWindowUsedTokens: 4321, contextWindowMaxTokens: 200000 },
+              });
+            }
             if (text === "command" || text === "command-fail") {
               emit({
                 type: "timeline.item",

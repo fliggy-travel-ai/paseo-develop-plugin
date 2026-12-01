@@ -1,0 +1,267 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  SessionFactsCollector,
+  buildSessionFacts,
+  contextOf,
+  firstParagraph,
+  normalizeTodo,
+  type SessionsPort,
+  type TimelineEvent,
+  type TimelineItemLike,
+  type TimelinePage,
+  type TrackedAgent,
+} from '../server/modules/task-overview-sessions/collector.ts';
+import { toTimelineEvent, toTrackedAgent } from '../server/modules/task-overview-sessions/index.ts';
+import { TaskOverviewSessionFactsSchema } from '../shared/task-overview.ts';
+import { nowDoing } from '../shared/task-overview-derive.ts';
+
+const T0 = Date.parse('2026-12-01T08:00:00.000Z');
+const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();
+const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+
+function agent(id: string, extra: Partial<TrackedAgent> = {}): TrackedAgent {
+  return { id, title: `会话${id}`, provider: 'claude', model: 'm', labels: { need: '2643', role: 'module' }, status: 'idle',
+    archivedAt: null, createdAt: at(-3600), updatedAt: at(-60), activeTurn: null, pendingPermissions: [], lastUsage: null, ...extra };
+}
+const todoItem = (items: { text: string; status?: string; completed?: boolean; activeForm?: string }[]): TimelineItemLike =>
+  ({ type: 'todo', items: items.map(item => ({ completed: item.status === 'completed', ...item })) });
+const failed = (callId: string, name: string, error: unknown): TimelineItemLike => ({ type: 'tool_call', callId, name, status: 'failed', error });
+
+class FakePort implements SessionsPort {
+  handlers: Parameters<SessionsPort['watchAgents']>[0] | null = null;
+  timelines = new Map<string, (event: TimelineEvent) => void>();
+  released: string[] = [];
+  /** 每个会话的分页：第 0 页是尾部，之后依次更早。 */
+  pages = new Map<string, TimelinePage[]>();
+  fetches: { id: string; direction: string; cursor?: unknown }[] = [];
+  stored = new Map<string, TrackedAgent>();
+  watchStopped = false;
+  hangRelease = false;
+  async hostId() { return 'srv_test'; }
+  async watchAgents(handlers: Parameters<SessionsPort['watchAgents']>[0]) { this.handlers = handlers; return () => { this.watchStopped = true; }; }
+  async fetchAgent(id: string) { return this.stored.get(id) ?? null; }
+  subscribeTimeline(id: string, handler: (event: TimelineEvent) => void) {
+    this.timelines.set(id, handler);
+    return { ready: Promise.resolve(), release: () => { this.released.push(id); return this.hangRelease ? new Promise<void>(() => {}) : Promise.resolve(); } };
+  }
+  async fetchTimeline(id: string, options: { direction: 'tail' | 'before'; cursor?: unknown; limit: number }) {
+    this.fetches.push({ id, direction: options.direction, cursor: options.cursor });
+    const pages = this.pages.get(id) ?? [];
+    const index = options.direction === 'tail' ? 0 : Number(options.cursor);
+    const page = pages[index] ?? { entries: [], startCursor: null, hasOlder: false };
+    return { ...page, startCursor: index + 1 < pages.length ? index + 1 : null, hasOlder: index + 1 < pages.length };
+  }
+  emit(id: string, event: TimelineEvent) { this.timelines.get(id)!(event); }
+  stream(id: string, seconds: number, item?: TimelineItemLike, type = 'timeline') {
+    this.emit(id, { kind: 'stream', event: { type, ...(item ? { item } : {}) }, timestamp: at(seconds) });
+  }
+}
+
+async function started(agents: TrackedAgent[], maxSubscriptions = 60, setup?: (port: FakePort) => void) {
+  const port = new FakePort();
+  setup?.(port);
+  const collector = new SessionFactsCollector(port, { maxSubscriptions, now: () => T0 });
+  await collector.start();
+  port.handlers!.snapshot(agents);
+  await flush();
+  return { port, collector };
+}
+const one = async (collector: SessionFactsCollector, id: string) => (await collector.facts({ agentIds: [id] })).sessions[0]!;
+
+test('跟踪带 need 或 issue 标签的本机活动会话；归档、关闭、内部和没有标签的不跟踪', async () => {
+  const { collector } = await started([
+    agent('a'), agent('b', { labels: { issue: '101' } }), agent('c', { labels: {} }),
+    agent('d', { archivedAt: at(-10) }), agent('e', { status: 'closed' }), agent('f', { internal: true }),
+  ]);
+  assert.deepEqual(collector.trackedIds().sort(), ['a', 'b']);
+  await collector.stop();
+});
+
+test('补读：从尾部向前最多 3 页，找到最近的待办就停', async () => {
+  const { port, collector } = await started([agent('a'), agent('b')], 60, p => {
+    p.pages.set('a', [
+      { entries: [{ item: { type: 'assistant_message', text: '在写' }, timestamp: at(-5) }], startCursor: null, hasOlder: true },
+      { entries: [
+        { item: todoItem([{ text: '旧', status: 'pending' }]), timestamp: at(-300) },
+        { item: todoItem([{ text: '读需求', status: 'completed' }, { text: '写代码', status: 'in_progress', activeForm: '正在写代码' }]), timestamp: at(-200) },
+        { item: { type: 'compaction', status: 'completed' }, timestamp: at(-100) },
+      ], startCursor: null, hasOlder: true },
+      { entries: [{ item: todoItem([{ text: '更旧', status: 'pending' }]), timestamp: at(-900) }], startCursor: null, hasOlder: false },
+    ]);
+    p.pages.set('b', [0, 1, 2, 3].map(() => ({ entries: [{ item: { type: 'reasoning', text: 'x' }, timestamp: at(-50) }], startCursor: null, hasOlder: true })));
+  });
+  assert.deepEqual(port.fetches.filter(f => f.id === 'a').map(f => f.direction), ['tail', 'before'], '找到待办后不再读第 3 页');
+  assert.equal(port.fetches.filter(f => f.id === 'b').length, 3, '最多 3 页');
+  const facts = await one(collector, 'a');
+  assert.deepEqual(facts.todo?.items.map(item => item.text), ['读需求', '写代码']);
+  assert.equal(facts.todo?.hasProgressState, true);
+  assert.equal(facts.lastActivityAt, at(-5));
+  assert.equal(facts.activitySource, 'timeline');
+  assert.deepEqual(facts.compactions, [at(-100)]);
+  TaskOverviewSessionFactsSchema.parse(facts);
+  await collector.stop();
+});
+
+test('时间线事件：任何事件更新活动时间，待办替换缓存，压缩记时间', async () => {
+  const { port, collector } = await started([agent('a')]);
+  port.stream('a', 10, todoItem([{ text: '一', status: 'in_progress' }]));
+  port.stream('a', 20, todoItem([{ text: '一', status: 'completed' }, { text: '二', status: 'in_progress' }]));
+  port.stream('a', 30, { type: 'compaction', status: 'loading' });
+  port.stream('a', 31, { type: 'compaction', status: 'completed' });
+  port.stream('a', 40, undefined, 'usage_updated');
+  const facts = await one(collector, 'a');
+  assert.deepEqual(facts.todo?.items.map(item => `${item.text}:${item.status}`), ['一:completed', '二:in_progress']);
+  assert.equal(facts.todo?.at, at(20));
+  assert.deepEqual(facts.compactions, [at(31)]);
+  assert.equal(facts.lastActivityAt, at(40));
+  await collector.stop();
+});
+
+test('失败哈希：同名工具同样错误累计，同一调用只计一次，换错误、成功或新一轮时重置，不保存原文', async () => {
+  const { port, collector } = await started([agent('a')]);
+  port.stream('a', 1, failed('c1', 'Bash', { message: '超时' }));
+  port.stream('a', 2, failed('c1', 'Bash', { message: '超时' }));
+  port.stream('a', 3, failed('c2', 'Bash', { message: '超时' }));
+  port.stream('a', 4, failed('c3', 'Bash', { message: '超时' }));
+  let facts = await one(collector, 'a');
+  assert.equal(facts.failureStreak?.count, 3);
+  assert.equal(facts.failureStreak?.toolName, 'Bash');
+  assert.match(facts.failureStreak!.errorHash, /^[0-9a-f]{16}$/);
+  assert.equal(JSON.stringify(facts).includes('超时'), false, '不保存错误原文');
+  port.stream('a', 5, failed('c4', 'Bash', { message: '权限不足' }));
+  assert.equal((await one(collector, 'a')).failureStreak?.count, 1);
+  port.stream('a', 6, { type: 'tool_call', callId: 'c5', name: 'Bash', status: 'completed', error: null });
+  assert.equal((await one(collector, 'a')).failureStreak, null);
+  port.stream('a', 7, failed('c6', 'Read', 'x'));
+  port.stream('a', 8, undefined, 'turn_started');
+  facts = await one(collector, 'a');
+  assert.equal(facts.failureStreak, null);
+  await collector.stop();
+});
+
+test('Provider 差异：ACP 没有进行中状态；Codex 现在在做取进行中项文字；云端会话没有待办', async () => {
+  const acp = normalizeTodo({ type: 'todo', items: [{ text: '读需求', completed: true }, { text: '写方案', completed: false }] }, at(0))!;
+  assert.equal(acp.hasProgressState, false);
+  assert.deepEqual(acp.items.map(item => item.status), ['completed', 'pending']);
+  assert.deepEqual(nowDoing({ todo: acp, lastReply: null }), { text: '写方案', guessed: true });
+  const codex = normalizeTodo({ type: 'todo', items: [{ id: '0', text: '改接口', status: 'in_progress', completed: false }] }, at(0))!;
+  assert.equal(codex.hasProgressState, true);
+  assert.deepEqual(nowDoing({ todo: codex, lastReply: null }), { text: '改接口', guessed: false });
+
+  const { port, collector } = await started([agent('cloud', { provider: 'cloud-session' })]);
+  port.stream('cloud', 1, todoItem([{ text: '不应出现', status: 'pending' }]));
+  const facts = await one(collector, 'cloud');
+  assert.equal(facts.todo, null);
+  assert.equal(facts.lastActivityAt, at(1));
+  await collector.stop();
+});
+
+test('订阅恢复和时间线替换时重新补读', async () => {
+  const { port, collector } = await started([agent('a')]);
+  const before = port.fetches.length;
+  port.emit('a', { kind: 'restored' });
+  await flush();
+  port.emit('a', { kind: 'replacement' });
+  await flush();
+  assert.equal(port.fetches.length - before, 2);
+  await collector.stop();
+});
+
+test('一轮结束：读尾部 1 页，取本轮最后回复的第一段，最多 200 字', async () => {
+  const long = `${'很长的说明'.repeat(60)}\n\n第二段不要`;
+  const { port, collector } = await started([agent('a')], 60, p => p.pages.set('a', [{ entries: [
+    { item: { type: 'assistant_message', text: '上一轮' }, timestamp: at(1), turnId: 't0' },
+    { item: { type: 'assistant_message', text: long }, timestamp: at(2), turnId: 't1' },
+    { item: { type: 'tool_call', name: 'Bash', status: 'completed' }, timestamp: at(3), turnId: 't1' },
+  ], startCursor: null, hasOlder: false }]));
+  const fetchesBefore = port.fetches.length;
+  await collector.onTurnEnded('a', 't1');
+  assert.equal(port.fetches.length - fetchesBefore, 1);
+  assert.equal(port.fetches.at(-1)!.direction, 'tail');
+  const facts = await one(collector, 'a');
+  assert.equal([...facts.lastReply!.text].length, 200);
+  assert.ok(facts.lastReply!.text.endsWith('…'));
+  assert.equal(facts.lastReply!.text.includes('第二段'), false);
+  assert.equal(firstParagraph('第一段\n\n第二段'), '第一段');
+  await collector.onTurnEnded('untracked', 't1');
+  await collector.stop();
+});
+
+test('订阅上限：先跟踪运行中的会话，再按最近活动排序', async () => {
+  const { collector } = await started([
+    agent('old', { updatedAt: at(-500) }),
+    agent('recent', { updatedAt: at(-10) }),
+    agent('busy', { status: 'running', updatedAt: at(-900) }),
+  ], 2);
+  assert.deepEqual(collector.trackedIds().sort(), ['busy', 'recent']);
+  const facts = await one(collector, 'old');
+  assert.equal(facts.activitySource, 'updated-at', '超出上限的会话仍有基础事实');
+  await collector.stop();
+});
+
+test('释放：会话归档或关闭后释放订阅；停止时释放全部订阅和会话列表订阅，不被卡住', async () => {
+  const { port, collector } = await started([agent('a'), agent('b'), agent('c')]);
+  port.handlers!.upsert(agent('a', { archivedAt: at(1) }));
+  port.handlers!.upsert(agent('b', { status: 'closed' }));
+  await flush();
+  assert.deepEqual(port.released.sort(), ['a', 'b']);
+  assert.deepEqual(collector.trackedIds(), ['c']);
+  port.handlers!.remove('c');
+  await flush();
+  assert.deepEqual(collector.trackedIds(), []);
+
+  port.handlers!.upsert(agent('d'));
+  await flush();
+  port.hangRelease = true;
+  const begin = Date.now();
+  await collector.stop();
+  assert.ok(Date.now() - begin < 3_000, '释放挂起时不拖住停止');
+  assert.equal(port.watchStopped, true);
+  assert.ok(port.released.includes('d'));
+  port.handlers!.upsert(agent('e'));
+  assert.deepEqual(collector.trackedIds(), [], '停止后不再订阅');
+});
+
+test('查询：找不到的编号进 missing；need 查询带上未关联会话；点名的无标签会话也开始跟踪；归档会话按编号读', async () => {
+  const { port, collector } = await started([agent('a'), agent('x', { labels: {} }), agent('other', { labels: { need: '9999' } })], 60, p => {
+    p.stored.set('gone', agent('gone', { archivedAt: at(-30), status: 'closed' }));
+  });
+  const result = await collector.facts({ agentIds: ['x', 'gone', 'nope'], need: '2643' });
+  assert.deepEqual(result.sessions.map(item => item.agentId), ['a', 'gone', 'x']);
+  assert.deepEqual(result.missing, ['nope']);
+  assert.equal(result.hostId, 'srv_test');
+  assert.ok(collector.trackedIds().includes('x'));
+  assert.equal(collector.trackedIds().includes('gone'), false);
+  assert.equal(result.sessions.find(item => item.agentId === 'gone')!.archivedAt, at(-30));
+  assert.ok(port.timelines.has('x'));
+  await collector.stop();
+});
+
+test('会话事实：上下文来源、待审批与待答提问、工作中判定', () => {
+  assert.deepEqual(contextOf({ contextWindowUsedTokens: 1000, contextWindowMaxTokens: 200_000, inputTokens: 5 }), { source: 'provider', usedTokens: 1000, maxTokens: 200_000 });
+  assert.deepEqual(contextOf({ inputTokens: 5000 }), { source: 'estimate-input', usedTokens: 5000 });
+  assert.deepEqual(contextOf(null), { source: 'unknown' });
+  const facts = buildSessionFacts(agent('a', {
+    status: 'idle', backgroundWork: { count: 1, runningCount: 1 }, activeTurn: { turnId: 't', startedAt: at(-30) },
+    pendingPermissions: [{ id: 'p1', kind: 'tool', name: 'Bash', title: '运行命令' }, { id: 'q1', kind: 'question', name: 'AskUserQuestion' }],
+  }), undefined, { hostId: 'h', nowIso: at(0), tracked: false });
+  assert.equal(facts.working, true);
+  assert.deepEqual(facts.pendingPermissions, [{ id: 'p1', title: '运行命令' }]);
+  assert.deepEqual(facts.pendingQuestions, [{ id: 'q1', title: 'AskUserQuestion' }]);
+  assert.equal(facts.activitySource, 'active-turn');
+  TaskOverviewSessionFactsSchema.parse(facts);
+});
+
+test('Paseo 事件与快照转换', () => {
+  assert.deepEqual(toTimelineEvent({ event: { type: 'subscription_restored' } }), { kind: 'restored' });
+  assert.deepEqual(toTimelineEvent({ event: { type: 'replacement', epoch: 'e' } }), { kind: 'replacement' });
+  assert.deepEqual(toTimelineEvent({ event: { type: 'error', error: '断开' } }), { kind: 'error', error: '断开' });
+  assert.deepEqual(toTimelineEvent({ event: { type: 'timeline', item: { type: 'todo', items: [] }, turnId: 't' }, timestamp: at(1) }),
+    { kind: 'stream', event: { type: 'timeline', item: { type: 'todo', items: [] }, turnId: 't' }, timestamp: at(1) });
+  const tracked = toTrackedAgent({ id: 'a', title: null, provider: 'codex', model: null, status: 'running', createdAt: at(0), updatedAt: at(0),
+    pendingPermissions: [{ id: 'p', kind: 'question', name: 'ask' }], lastUsage: { inputTokens: 3 } });
+  assert.equal(tracked.workspaceId, null);
+  assert.deepEqual(tracked.labels, {});
+  assert.deepEqual(tracked.pendingPermissions, [{ id: 'p', kind: 'question', name: 'ask', title: null }]);
+});
