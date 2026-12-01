@@ -710,6 +710,39 @@ export class PresenceRuntime {
       this.notifications.add(notification);
     }
   }
+  /**
+   * 播报插件其他功能的提醒（任务概览「需要你」）。沿用提问播报的规则：只在在线模式、未暂停、
+   * 冷却结束、没有正在播报的提问时播报，播报主机按问答设置选。不改提问状态。
+   * 返回 `played: true` 时调用方记为已播报；否则下次再试。
+   */
+  async announce(id: string, spokenName: string): Promise<{ played: boolean; reason: string | null }> {
+    if (this.stopped || this.configuring || this.state.settings.paused) return { played: false, reason: '问答模式已暂停' };
+    if (this.observation.mode !== 'online') return { played: false, reason: '不在线，不播报' };
+    if (this.blockingNotifications.size || this.speaking.size) return { played: false, reason: '正在播报其他提醒' };
+    if (this.clock() < this.state.speechRetryAt) return { played: false, reason: '语音冷却中' };
+    const gateToken = {};
+    this.blockingNotifications.add(gateToken);
+    try {
+      const targets = (await this.resolveSpeechTargets({ refreshHosts: true, useCache: false }))
+        .filter(hostId => !this.isSelfHost(hostId) || this.localSpeechEnabled());
+      if (this.stopped || this.state.settings.paused || targets.length === 0) return { played: false, reason: '没有可播报的主机' };
+      const text = `注意，${spokenName.trim().slice(0, 80) || '任务概览'}，有一项需要你处理。`;
+      const outcomes = await Promise.all(targets.map(async hostId => {
+        try { return { hostId, receipt: await this.port.speak(hostId, id, text) }; }
+        catch { return { hostId, receipt: { played: false, detail: '未收到语音播放回执，稍后核对；请查看人工待办' } as SpeechResult }; }
+      }));
+      const played = outcomes.find(outcome => outcome.receipt.played);
+      const at = new Date().toISOString();
+      await this.persist(next => {
+        if (played) next.speechRetryAt = played.receipt.retryAt ?? this.clock() + SPEECH_COOLDOWN_MS;
+        for (const outcome of outcomes) next.speech.push({ ...outcome.receipt, id, hostId: outcome.hostId, at });
+        next.speech = next.speech.slice(-50);
+      }).catch(() => {});
+      return played ? { played: true, reason: null } : { played: false, reason: outcomes[0]?.receipt.detail ?? '语音未播放' };
+    } finally {
+      this.blockingNotifications.delete(gateToken);
+    }
+  }
   browserSync(instanceId: string, questions: BrowserQuestion[], results: BrowserQuestionResult[], sessions: { sessionId: string; title: string; url: string }[], observedSessionIds: string[] = [], options: { deadline?: number } = {}): Promise<BrowserDecision[]> {
     const previous = this.browserSyncs.get(instanceId) ?? Promise.resolve([]);
     const operation = previous.catch(() => []).then(() => this.syncBrowser(instanceId, questions, results, sessions, observedSessionIds, options.deadline)).finally(() => { if (this.browserSyncs.get(instanceId) === operation) this.browserSyncs.delete(instanceId); });

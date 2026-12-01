@@ -1791,3 +1791,21 @@ test('1808 自动模式：任一主机识别到设备即在线，其余情况一
     assert.ok(!observed.includes('srv_macbook'), '离线主机不发起跨主机读取');
   } finally { await runtime.stop(); }
 });
+
+test('外部提醒播报（任务概览「需要你」）：只在在线时播报，播报后进入冷却，暂停时不播', async () => {
+  const texts: string[] = [];
+  let now = Date.now();
+  const setup = await fixture({ speak: async (_host, _id, text) => { texts.push(text); return { played: true }; } }, () => now);
+  try {
+    assert.equal((await setup.runtime.announce('task-overview:2643:k1', '任务概览')).played, false, '默认不在线');
+    await setup.runtime.configure({ ...setup.runtime.snapshot().settings, mode: 'online' });
+    const first = await setup.runtime.announce('task-overview:2643:k1', '任务概览');
+    assert.deepEqual(first, { played: true, reason: null });
+    assert.deepEqual(texts, ['注意，任务概览，有一项需要你处理。']);
+    assert.equal((await setup.runtime.announce('task-overview:2643:k2', '任务概览')).reason, '语音冷却中');
+    now += 180_001;
+    await setup.runtime.configure({ ...setup.runtime.snapshot().settings, paused: true });
+    assert.equal((await setup.runtime.announce('task-overview:2643:k2', '任务概览')).played, false);
+    assert.equal(texts.length, 1);
+  } finally { await setup.close(); }
+});
