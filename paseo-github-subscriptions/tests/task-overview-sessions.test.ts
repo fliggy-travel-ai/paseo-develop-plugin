@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   SessionFactsCollector,
   buildSessionFacts,
+  ARCHIVED_CACHE_MS,
   contextOf,
+  isWorking,
   firstParagraph,
   normalizeTodo,
   type SessionsPort,
@@ -241,7 +243,8 @@ test('查询：找不到的编号进 missing；need 查询带上未关联会话�
 test('会话事实：上下文来源、待审批与待答提问、工作中判定', () => {
   assert.deepEqual(contextOf({ contextWindowUsedTokens: 1000, contextWindowMaxTokens: 200_000, inputTokens: 5 }), { source: 'provider', usedTokens: 1000, maxTokens: 200_000 });
   assert.deepEqual(contextOf({ inputTokens: 5000 }), { source: 'estimate-input', usedTokens: 5000 });
-  assert.deepEqual(contextOf(null), { source: 'unknown' });
+  assert.deepEqual(contextOf(null), { source: 'unknown', unknownReason: 'no-data' }, '没有用量记录：本轮结束前暂时没有数据');
+  assert.deepEqual(contextOf({}), { source: 'unknown', unknownReason: 'not-reported' }, '有用量记录但没有 token 数：Provider 不报告');
   const facts = buildSessionFacts(agent('a', {
     status: 'idle', backgroundWork: { count: 1, runningCount: 1 }, activeTurn: { turnId: 't', startedAt: at(-30) },
     pendingPermissions: [{ id: 'p1', kind: 'tool', name: 'Bash', title: '运行命令' }, { id: 'q1', kind: 'question', name: 'AskUserQuestion' }],
@@ -251,6 +254,42 @@ test('会话事实：上下文来源、待审批与待答提问、工作中判�
   assert.deepEqual(facts.pendingQuestions, [{ id: 'q1', title: 'AskUserQuestion' }]);
   assert.equal(facts.activitySource, 'active-turn');
   TaskOverviewSessionFactsSchema.parse(facts);
+});
+
+test('工作中判定只看状态和当前这一轮，后台任务（例如等 CI）不算', () => {
+  const base = { hostId: 'h', nowIso: at(0), tracked: false };
+  const waitingCi = buildSessionFacts(agent('a', { status: 'idle', activeTurn: null, backgroundWork: { count: 1, runningCount: 1 } }), undefined, base);
+  assert.equal(waitingCi.working, false, '只有后台任务时不算运行中，不会被判为卡住');
+  assert.equal(isWorking({ status: 'running', activeTurn: null }), true);
+  assert.equal(isWorking({ status: 'initializing', activeTurn: null }), true);
+  assert.equal(isWorking({ status: 'idle', activeTurn: { turnId: 't', startedAt: at(-5) } }), true);
+  assert.equal(isWorking({ status: 'error', activeTurn: { turnId: 't', startedAt: at(-5) } }), false);
+});
+
+test('已归档会话的快照缓存 5 分钟，过期后重读', async () => {
+  const port = new FakePort();
+  let now = T0;
+  port.stored.set('gone', agent('gone', { archivedAt: at(-30), status: 'closed' }));
+  const reads: string[] = [];
+  const fetchAgent = port.fetchAgent.bind(port);
+  port.fetchAgent = async (id: string) => { reads.push(id); return fetchAgent(id); };
+  const collector = new SessionFactsCollector(port, { maxSubscriptions: 10, now: () => now });
+  await collector.start();
+  port.handlers!.snapshot([]);
+  await flush();
+  await collector.facts({ agentIds: ['gone'] });
+  now += ARCHIVED_CACHE_MS - 1000;
+  const cached = await collector.facts({ agentIds: ['gone'] });
+  assert.equal(cached.sessions[0]!.archivedAt, at(-30));
+  assert.deepEqual(reads, ['gone'], '缓存期内不重读');
+  now += 2000;
+  await collector.facts({ agentIds: ['gone'] });
+  assert.deepEqual(reads, ['gone', 'gone'], '过期后重读');
+  port.stored.set('alive', agent('alive', { status: 'idle' }));
+  await collector.facts({ agentIds: ['alive'] });
+  await collector.facts({ agentIds: ['alive'] });
+  assert.deepEqual(reads.filter(id => id === 'alive'), ['alive', 'alive'], '未归档会话不缓存');
+  await collector.stop();
 });
 
 test('Paseo 事件与快照转换', () => {

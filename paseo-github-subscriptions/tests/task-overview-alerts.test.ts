@@ -93,19 +93,22 @@ test('恢复后清除记录，再越过时再发；上下文暂时未知不算�
   assert.equal(h.sent.length, 2);
 });
 
-test('上下文未知：运行超过 unknownReviewMinutes 才提示一次人工检查；有数字后清除', async () => {
+test('上下文未知：本轮运行超过 unknownReviewMinutes 才提示一次人工检查；有数字后清除', async () => {
   const h = harness();
-  await h.handle([fact('c1', { ...running(), createdAt: new Date(T0 - 30 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 0, '不到 45 分钟');
-  await h.handle([fact('c1', { createdAt: new Date(T0 - 60 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 0, '空闲的会话不提示');
-  await h.handle([fact('c1', { ...running(), createdAt: new Date(T0 - 60 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0]!, /上下文用量未知.*超过 45 分钟.*人工检查/);
-  await h.handle([fact('c1', { createdAt: new Date(T0 - 60 * MIN).toISOString() })]);
-  await h.handle([fact('c1', { ...running(), createdAt: new Date(T0 - 70 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 1, '只提示一次，空闲后再运行也不重复');
-  await h.handle([fact('c1', { ...running(), ...ok, createdAt: new Date(T0 - 70 * MIN).toISOString() })]);
+  const old = { createdAt: new Date(T0 - 600 * MIN).toISOString() };
+  // 本轮开始得早，会同时触发“卡住”告警；这里只看上下文未知的提示。
+  const unknownSent = () => h.sent.filter(text => /上下文用量未知/.test(text));
+  await h.handle([fact('c1', { ...old, ...running(30) })]);
+  assert.equal(unknownSent().length, 0, '本轮不到 45 分钟；从本轮开始时间起算，不看会话创建时间');
+  await h.handle([fact('c1', old)]);
+  assert.equal(unknownSent().length, 0, '空闲的会话不提示');
+  await h.handle([fact('c1', { ...old, ...running(60) })]);
+  assert.equal(unknownSent().length, 1);
+  assert.match(unknownSent()[0]!, /上下文用量未知.*超过 45 分钟.*人工检查/);
+  await h.handle([fact('c1', old)]);
+  await h.handle([fact('c1', { ...old, ...running(70) })]);
+  assert.equal(unknownSent().length, 1, '只提示一次，空闲后再运行也不重复');
+  await h.handle([fact('c1', { ...old, ...running(70), ...ok })]);
   assert.equal(h.alerts()['context-unknown:c1'], undefined);
 });
 

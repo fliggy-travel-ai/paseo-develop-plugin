@@ -6,6 +6,7 @@ import {
   TASK_OVERVIEW_DEFAULTS,
   TaskOverviewViewSchema,
   UpdateInputSchema,
+  isHttpsUrl,
   taskOverviewEvents,
   taskOverviewMarkExplorerDefault,
   taskOverviewRequestLink,
@@ -155,10 +156,14 @@ test('上下文阈值：取 smart zone 与窗口比例中较小值，未知时�
   assert.equal(ok.thresholdTokens, 500_000);
   assert.equal(ok.level, 'ok');
   assert.equal(contextLevel(facts('a', { context: { source: 'estimate-input', usedTokens: 520_000 } }), t, NOW).level, 'near');
-  const unknown = contextLevel(facts('a', { createdAt: iso(46) }), t, NOW);
+  const unknown = contextLevel(facts('a', { activeTurnStartedAt: iso(46), context: { source: 'unknown', unknownReason: 'not-reported' } }), t, NOW);
   assert.equal(unknown.level, 'unknown');
   assert.equal(unknown.needsManualCheck, true);
-  assert.equal(contextLevel(facts('a', { createdAt: iso(44) }), t, NOW).needsManualCheck, false);
+  assert.equal(unknown.unknownReason, 'not-reported');
+  assert.equal(contextLevel(facts('a', { activeTurnStartedAt: iso(44) }), t, NOW).needsManualCheck, false);
+  // 从本轮开始时间起算：守护进程重启后，旧会话刚开始新一轮时不提示；没有进行中的轮次也不提示。
+  assert.equal(contextLevel(facts('a', { createdAt: iso(600), activeTurnStartedAt: iso(1) }), t, NOW).needsManualCheck, false);
+  assert.equal(contextLevel(facts('a', { createdAt: iso(600), activeTurnStartedAt: null }), t, NOW).needsManualCheck, false);
 });
 
 test('兜圈子：确定性信号标疑似，主会话登记确认或解除', () => {
@@ -280,6 +285,69 @@ test('视图：登记的被阻塞进入人工待办；被接替会话淡化；�
   assert.match(node('c').line ?? '', /^疑似兜圈子：同名工具 Bash 连续失败 3 次/);
   assert.equal(result.attention.looping, 1);
   assert.equal(result.attention.badge, 1);
+});
+
+test('被接替：接替者的父会话标签指向它，且同属一个工单；主会话登记优先；不同工单或接替者已归档不算', () => {
+  const parentOf = (parent: string, extra: Partial<TaskOverviewSessionFacts> = {}) => ({ labels: { need: '2643', role: 'module', 'paseo.parent-agent-id': parent }, ...extra });
+  const result = view(needFile([
+    ticket('a', { sessions: ['old', 'new'] }),
+    ticket('b', { sessions: ['lead'] }),
+    ticket('c', { sessions: ['helper'] }),
+    ticket('d', { sessions: ['prev', 'next', 'registered'], handoffs: [{ from: 'prev', to: 'registered', kind: 'replace', at: iso(5) }] }),
+    ticket('e', { sessions: ['keep', 'gone'] }),
+  ]), [
+    running('old'),
+    running('new', parentOf('old')),
+    running('lead'),
+    running('helper', parentOf('lead')),
+    facts('prev'),
+    running('next', parentOf('prev')),
+    running('registered'),
+    running('keep'),
+    facts('gone', parentOf('keep', { archivedAt: iso(1) })),
+  ]);
+  const card = (id: string) => result.sessions.find(item => item.agentId === id)!;
+  assert.equal(card('old').lifecycle, 'replaced');
+  assert.equal(card('old').replacedBy, 'new');
+  assert.equal(card('new').lifecycle, 'active');
+  assert.equal(result.tickets.find(item => item.key === 'a')!.status, 'doing', '被接替的会话不参与推导');
+  assert.equal(card('lead').lifecycle, 'active', '不同工单的父子会话不算接替');
+  assert.equal(card('prev').replacedBy, 'registered', '主会话登记优先于父会话标签');
+  assert.equal(card('keep').lifecycle, 'active', '接替者已归档时不算');
+});
+
+test('在等你优先于疑似兜圈子：状态牌和说明行保留「在等你」，兜圈子作为次要标记', () => {
+  const streak = { toolName: 'Bash', errorHash: 'h', count: 3, lastAt: iso(1) };
+  const result = view(needFile([
+    ticket('ask', { sessions: ['q'] }),
+    ticket('reg', { sessions: ['r'], registered: { state: 'waiting', waitingKind: 'user', waitingFor: '确认文案', waitingOn: [], at: iso(2), by: 'agent_main' } }),
+  ]), [
+    running('q', { pendingQuestions: [{ id: 'q1', title: '选哪个' }], failureStreak: streak }),
+    running('r', { failureStreak: streak }),
+  ]);
+  for (const key of ['ask', 'reg']) {
+    const node = result.tickets.find(item => item.key === key)!;
+    assert.equal(node.label, '在等你');
+    assert.equal(node.tone, 'warn');
+    assert.match(node.line ?? '', /^在等你：/);
+    assert.equal(node.problem, 'waiting-you');
+    assert.equal(node.loop?.level, 'suspect', '兜圈子留作次要标记');
+  }
+  assert.equal(result.attention.waitingYou, 2);
+});
+
+test('登记的链接只接受 https', () => {
+  assert.equal(isHttpsUrl('https://github.com/o/r/pull/1'), true);
+  assert.equal(isHttpsUrl('http://github.com/o/r/pull/1'), false);
+  assert.equal(isHttpsUrl('javascript:alert(1)'), false);
+  assert.equal(isHttpsUrl('file:///etc/passwd'), false);
+  assert.equal(isHttpsUrl(null), false);
+  const base = { title: '需求', tickets: [{ key: 't1', title: '任务' }] };
+  assert.equal(RegisterInputSchema.safeParse({ ...base, specUrl: 'https://example.com/spec' }).success, true); // scan-allow
+  assert.equal(RegisterInputSchema.safeParse({ ...base, specUrl: 'http://example.com/spec' }).success, false); // scan-allow
+  assert.equal(RegisterInputSchema.safeParse({ ...base, tickets: [{ key: 't1', title: '任务', prUrl: 'javascript:alert(1)' }] }).success, false);
+  assert.equal(UpdateInputSchema.safeParse({ changes: [{ op: 'ticket.pr', ticket: 't1', prUrl: 'ftp://example.com/x' }] }).success, false); // scan-allow
+  assert.equal(UpdateInputSchema.safeParse({ changes: [{ op: 'acceptance', ticket: 't1', round: 1, result: 'passed', evidence: ['http://example.com/v'] }] }).success, false); // scan-allow
 });
 
 test('视图：读不到事实的关联会话不会被当成未开始；空视图通过校验', () => {

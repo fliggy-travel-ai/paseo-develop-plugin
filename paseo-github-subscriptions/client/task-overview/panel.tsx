@@ -12,7 +12,7 @@ import {
   type TicketStatus,
 } from '../../shared/task-overview.ts';
 import { PanelContext, usePanel, type PanelContextValue } from './context.ts';
-import { ago, clock, HOST_STATE_LABELS, PHASE_STATUS_LABELS, PR_CHECK_LABELS, PR_STATE_LABELS, tint, toneColor, type Colors } from './format.ts';
+import { ago, clock, HOST_STATE_LABELS, openHttpsUrl, PHASE_STATUS_LABELS, PR_CHECK_LABELS, PR_STATE_LABELS, secondaryLoopLabel, tint, toneColor, type Colors } from './format.ts';
 import { FreeGrid, ListView, TopologyGraph } from './graph.tsx';
 import { defaultViewMode } from './layout.ts';
 import { Bar, Box, Dot, FONT, Hint, LinkText, muted, Ring, SessionCardView, SmallButton, StatusChip } from './parts.tsx';
@@ -278,6 +278,7 @@ function TicketDetail({ node }: { node: TicketNode }) {
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: c.border }}>
         <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: FONT.title, fontWeight: '700' }}>{node.title}</Text>
         <StatusChip label={node.label} tone={node.tone} />
+        {secondaryLoopLabel(node) ? <StatusChip label={secondaryLoopLabel(node)!} tone={node.loop?.level === 'looping' ? 'danger' : 'warn'} /> : null}
         <Text style={muted(c, FONT.tiny)}>任务详情</Text>
       </View>
       <View style={{ padding: 10, gap: 7 }}>
@@ -470,6 +471,8 @@ export interface TaskOverviewBodyProps {
   compact: boolean;
   workspaceId: string;
   navigation: PluginWorkspacePanelProps['navigation'];
+  /** 本客户端所在主机的 serverId。 */
+  clientHostId?: string | null;
   store: Pick<TaskOverviewStore, 'requestLink'>;
   tabState: unknown;
   setTabState(state: TabState): void;
@@ -515,7 +518,8 @@ export function TaskOverviewBody(props: TaskOverviewBodyProps) {
     },
     navigation: props.navigation,
     store: props.store,
-    openUrl: url => void Linking.openURL(url).catch(() => {}),
+    clientHostId: props.clientHostId ?? null,
+    openUrl: url => void openHttpsUrl(url, target => Linking.openURL(target).catch(() => {})),
   };
   const setMode = (next: Mode) => {
     setModeLocal(next);
@@ -565,6 +569,7 @@ export function createTaskOverviewPanel(store: TaskOverviewStore) {
           compact={props.layout.compact}
           workspaceId={workspaceId}
           navigation={props.navigation}
+          clientHostId={props.host?.id ?? null}
           store={store}
           tabState={props.tab?.state}
           setTabState={next => props.tab?.setState({ ...next })}

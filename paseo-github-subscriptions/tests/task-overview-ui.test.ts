@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createExplorerDefaulter, headerLabel } from '../client/task-overview/defaulter.ts';
 import { defaultViewMode, layoutGraph, NODE_H, NODE_W, polyline } from '../client/task-overview/layout.ts';
 import { createTaskOverviewStore, mainWorkspacesOf } from '../client/task-overview/store.ts';
-import { tint } from '../client/task-overview/format.ts';
+import { contextUnknownText, openAgentPlan, openHttpsUrl, secondaryLoopLabel, tint } from '../client/task-overview/format.ts';
 import { syncHeaderButtons } from '../client/task-overview/header-buttons.ts';
 import type { TaskOverviewState } from '../client/task-overview/store.ts';
 import { emptyTaskOverviewView } from '../shared/task-overview-derive.ts';
@@ -205,4 +205,39 @@ test('标题栏按钮：先收到 no-main 被移除，之后变成 not-registere
   assert.deepEqual(log.slice(4), ['remove']);
   assert.deepEqual(released, ['w1'], '不再是主会话工作区时释放订阅');
   stop();
+});
+
+test('打开链接：只打开 https 链接', () => {
+  const opened: string[] = [];
+  const open = (url: string) => opened.push(url);
+  assert.equal(openHttpsUrl('https://github.com/o/r/pull/1', open), true);
+  assert.equal(openHttpsUrl('http://github.com/o/r/pull/1', open), false);
+  assert.equal(openHttpsUrl('javascript:alert(1)', open), false);
+  assert.equal(openHttpsUrl('file:///tmp/x', open), false);
+  assert.equal(openHttpsUrl(null, open), false);
+  assert.deepEqual(opened, ['https://github.com/o/r/pull/1']);
+});
+
+test('打开会话：同主机直接跳；其他主机要支持 focusHost，不支持时给出提示；没有 navigation 时隐藏', () => {
+  const navigation = (supportsFocusHost?: boolean) => ({ openAgent: () => {}, openWorkspace: () => {}, ...(supportsFocusHost === undefined ? {} : { supportsFocusHost }) });
+  assert.deepEqual(openAgentPlan(undefined, 'a1', 'srv_mini', 'srv_mini'), { kind: 'none' });
+  assert.deepEqual(openAgentPlan(navigation(), 'a1', 'srv_mini', 'srv_mini'), { kind: 'open', input: { agentId: 'a1', serverId: 'srv_mini' } });
+  assert.deepEqual(openAgentPlan(navigation(true), 'a1', 'srv_book', 'srv_mini'), { kind: 'open', input: { agentId: 'a1', serverId: 'srv_book', focusHost: true } });
+  assert.deepEqual(openAgentPlan(navigation(false), 'a1', 'srv_book', 'srv_mini'), { kind: 'cross-host-unsupported' });
+  assert.deepEqual(openAgentPlan(navigation(), 'a1', 'srv_book', null), { kind: 'cross-host-unsupported' }, '不知道本机时按跨主机处理');
+});
+
+test('上下文未知的文案区分 Provider 不报告和暂时没有数据', () => {
+  assert.match(contextUnknownText('not-reported'), /Provider 不报告用量/);
+  assert.match(contextUnknownText('no-data'), /本轮结束后才有用量数据/);
+  assert.doesNotMatch(contextUnknownText('no-data'), /不报告/);
+  assert.doesNotMatch(contextUnknownText(undefined), /不报告/, '旧插件没有原因时不下结论');
+});
+
+test('兜圈子作为次要标记：状态牌已是兜圈子时不重复', () => {
+  const loop = { level: 'suspect' as const, problem: 'x', source: 'signal' as const };
+  assert.equal(secondaryLoopLabel({ label: '在等你', loop }), '疑似兜圈子');
+  assert.equal(secondaryLoopLabel({ label: '疑似兜圈子', loop }), null);
+  assert.equal(secondaryLoopLabel({ label: '进行中', loop: null }), null);
+  assert.equal(secondaryLoopLabel({ label: '在等你', loop: { ...loop, level: 'looping' } }), '兜圈子');
 });
