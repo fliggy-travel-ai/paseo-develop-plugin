@@ -21,7 +21,7 @@ const HINT_HORIZON_MS = 6 * 60 * 60 * 1000;
 /**
  * 按会话推导额度等待状态，供输入框上方的标签和弹出层使用。返回 null 表示不显示标签。
  * - 有待发送任务：重置前为 waiting。到期后自动继续开着为 resuming；关着为 recovered，标签保留，
- *   用户开启后由下一次 tick（30 秒内）继续。会话开始新一轮时任务删除，标签消失。
+ *   用户开启后由下一次 tick（30 秒内）继续。新轮次运行期间保留原任务和标签。
  * - 正在发送：resuming，发送完成后任务删除。
  * - 只有检测记录：有原文重置时间且未到时为 estimated（只是预计恢复时间），否则为 checking。
  */
@@ -105,9 +105,10 @@ export class ResumeService {
   private processing = new Set<string>();
   private checks = new Map<string, { at: number; text: string; generation: number; attempts: number; detectedAt: number }>();
   private generations = new Map<string, number>();
+  private runningTurns = new Map<string, string | null>();
   private readonly directory: string;
   private readonly path: string;
-  // Sessions the user opted into. Kept apart from jobs because a new turn deletes the job but not the choice.
+  // 单独保存用户选择。任务结束后，用户选择仍有效。
   private readonly enabledPath: string;
   // Sessions the user opted out of. Only matters when the global default is on.
   private readonly disabledPath: string;
@@ -260,14 +261,53 @@ export class ResumeService {
   /** Sessions with an explicit choice, for the settings page. */
   explicitCounts(): { enabled: number; disabled: number } { return { enabled: this.enabled.size, disabled: this.disabled.size }; }
   pendingCount(): number { return [...this.jobs.values()].filter(job => job.phase === "pending").length; }
-  async cancel(agentId: string) {
+  private generation(agentId: string): number { return this.generations.get(agentId) ?? 0; }
+  private invalidateCheck(agentId: string) {
     this.checks.delete(agentId);
-    this.generations.set(agentId, (this.generations.get(agentId) ?? 0) + 1);
+    this.generations.set(agentId, this.generation(agentId) + 1);
+  }
+  turnStarted(agentId: string, turnId: string | null) {
+    if (this.stopped) return;
+    this.runningTurns.set(agentId, turnId);
+    this.invalidateCheck(agentId);
+    if (!this.jobs.has(agentId)) this.clearDetection(agentId);
+  }
+  async turnEnded(agentId: string, turnId: string | null, readText: () => Promise<string>) {
+    if (this.stopped) return;
+    const tracked = this.runningTurns.has(agentId);
+    if (tracked && this.runningTurns.get(agentId) !== turnId) return;
+    const generation = this.generation(agentId);
+    const endedAt = Date.now();
+    try {
+      const text = await readText();
+      if (this.stopped || this.generation(agentId) !== generation) return;
+      // 重载后可能只收到轮次结束。没有本轮开始标记时，旧任务仍用原快照做发送前核对。
+      if (!tracked) { await this.consider(agentId, text); return; }
+      const job = this.jobs.get(agentId);
+      if (job?.phase === "pending" && endedAt < job.resetAt && isQuotaError(text)) {
+        const snap = JSON.parse(await cli(["inspect", agentId, "--json"])) as Snapshot;
+        if (this.stopped || this.generation(agentId) !== generation || this.jobs.get(agentId) !== job) return;
+        if (snap.Id === agentId && !snap.Archived && ["idle", "error"].includes(snap.Status) && snap.UpdatedAt && !snap.PendingPermissions?.length) {
+          this.jobs.set(agentId, { ...job, updatedAt: snap.UpdatedAt });
+          try { this.save(); }
+          catch (error) { this.jobs.set(agentId, job); throw error; }
+        }
+        return;
+      }
+      this.cancel(agentId);
+      await this.consider(agentId, text);
+    } finally {
+      if (this.generation(agentId) === generation) this.runningTurns.delete(agentId);
+    }
+  }
+  cancel(agentId: string) {
+    this.invalidateCheck(agentId);
+    this.runningTurns.delete(agentId);
     if (this.jobs.delete(agentId)) { this.save(); console.info("已取消待恢复任务：", agentId); }
     this.clearDetection(agentId);
   }
   async forget(agentId: string) {
-    await this.cancel(agentId);
+    this.cancel(agentId);
     if (this.stopped || this.broken.has(this.enabledPath) || this.broken.has(this.disabledPath)) return;
     const known = this.enabled.delete(agentId) || this.disabled.delete(agentId);
     if (!known) return;
@@ -278,11 +318,11 @@ export class ResumeService {
     } catch (error) { console.warn("无法清除自动继续选择：", agentId, String(error)); }
   }
   async consider(agentId: string, text: string, attempts = 0, detectedAt = Date.now()) {
-    if (this.jobs.has(agentId) || this.stopped) return;
+    if (this.jobs.has(agentId) || this.runningTurns.has(agentId) || this.stopped) return;
     // jobs.json 损坏时不记录、不排任务：排上的任务无法保存，发送前也无法记下“正在发送”。
     if (this.broken.has(this.path)) return;
     if (!isQuotaError(text)) return;
-    const generation = this.generations.get(agentId) ?? 0;
+    const generation = this.generation(agentId);
     this.recordDetection(agentId, text, detectedAt);
     this.considering.set(agentId, (this.considering.get(agentId) ?? 0) + 1);
     try {
@@ -291,8 +331,8 @@ export class ResumeService {
       const left = (this.considering.get(agentId) ?? 1) - 1;
       if (left > 0) this.considering.set(agentId, left); else this.considering.delete(agentId);
       // 既没排上任务也不再补查：不在等额度（会话已继续、已迁移或补查次数用完）。
-      // 轮次已变时 cancel 已清掉旧记录，新记录归新一轮的检查处理。
-      const current = generation === (this.generations.get(agentId) ?? 0);
+      // 新轮次接管检测记录，旧检查不能清除它。
+      const current = generation === this.generation(agentId);
       if (current && left === 0 && !this.jobs.has(agentId) && !this.checks.has(agentId)) this.clearDetection(agentId);
     }
   }
@@ -301,21 +341,22 @@ export class ResumeService {
       const reports = JSON.parse(await cli(["usage", "--agent", agentId, "--json"])) as Report[];
       const resetAt = findReset(reports, Date.now(), this.sources)
         ?? (attempts > 0 && quotaRecovered(reports, detectedAt, this.sources) ? Date.now() : null);
-      if (!resetAt && attempts < 72 && !this.stopped && generation === (this.generations.get(agentId) ?? 0)) {
+      if (this.stopped || generation !== this.generation(agentId)) return;
+      if (!resetAt && attempts < 72) {
         // 首次命中额度上限时缓存可能仍未耗尽；缓存到期后补查；最多六小时，不绕过接口冷却。
         this.checks.set(agentId, { at: Date.now() + 5 * 60_000, text, generation, detectedAt, attempts: attempts + 1 });
       }
       if (!resetAt) { console.warn("未确认该会话的 5 小时额度重置时间，未安排自动继续：", agentId); return; }
       const snap = JSON.parse(await cli(["inspect", agentId, "--json"])) as Snapshot;
-      if (this.stopped || generation !== (this.generations.get(agentId) ?? 0)) return;
+      if (this.stopped || generation !== this.generation(agentId)) return;
       if (snap.Id !== agentId || snap.Archived || !["idle", "error"].includes(snap.Status) || !snap.UpdatedAt || snap.PendingPermissions?.length) return;
       if (!await this.canResume(agentId)) { console.info("会话已迁移、待审或已归档，不安排自动继续：", agentId); return; }
-      if (this.stopped || generation !== (this.generations.get(agentId) ?? 0) || this.jobs.has(agentId)) return;
+      if (this.stopped || generation !== this.generation(agentId) || this.jobs.has(agentId)) return;
       this.jobs.set(agentId, { agentId, resetAt, updatedAt: snap.UpdatedAt, phase: "pending" });
       this.save();
       console.info(this.isEnabled(agentId) ? "已安排额度恢复后继续：" : "检测到额度耗尽，自动继续未开启，已记录重置时间：", agentId, new Date(resetAt + GRACE_MS).toISOString());
     } catch (error) {
-      if (attempts < 72 && !this.stopped && generation === (this.generations.get(agentId) ?? 0)) {
+      if (attempts < 72 && !this.stopped && generation === this.generation(agentId)) {
         this.checks.set(agentId, { at: Date.now() + 5 * 60_000, text, generation, detectedAt, attempts: attempts + 1 });
       }
       console.warn("无法安排自动继续：", agentId, String(error));
@@ -342,12 +383,13 @@ export class ResumeService {
       const unchecked = new Set<string>();
       for (const agent of agents) {
         if (this.stopped) return;
-        if (!this.isClaudeProvider(agent.provider?.split("/")[0] ?? "") || !["idle", "error"].includes(agent.status) || this.jobs.has(agent.id)) continue;
+        if (!this.isClaudeProvider(agent.provider?.split("/")[0] ?? "") || !["idle", "error"].includes(agent.status) || this.jobs.has(agent.id) || this.runningTurns.has(agent.id)) continue;
+        const generation = this.generation(agent.id);
         try {
           const snapshot = JSON.parse(await cli(["inspect", agent.id, "--json"])) as Snapshot;
           if (!snapshot.UpdatedAt || Date.now() - Date.parse(snapshot.UpdatedAt) > 5 * 60 * 60 * 1000) continue;
           const tail = await cli(["logs", agent.id, "--tail", "1"]);
-          await this.consider(agent.id, tail);
+          if (this.generation(agent.id) === generation) await this.consider(agent.id, tail);
         } catch (error) {
           unchecked.add(agent.id);
           console.warn("无法检查已有会话：", agent.id, String(error));
@@ -368,30 +410,34 @@ export class ResumeService {
     for (const [id, check] of this.checks) {
       if (this.stopped || Date.now() < check.at) continue;
       this.checks.delete(id);
-      if (check.generation === (this.generations.get(id) ?? 0)) pending.push(this.consider(id, check.text, check.attempts, check.detectedAt));
+      if (check.generation === this.generation(id)) pending.push(this.consider(id, check.text, check.attempts, check.detectedAt));
     }
     for (const job of this.jobs.values()) {
-      if (this.stopped || job.phase !== "pending" || !this.isEnabled(job.agentId) || Date.now() < job.resetAt + GRACE_MS || this.processing.has(job.agentId)) continue;
+      if (this.stopped || job.phase !== "pending" || this.runningTurns.has(job.agentId) || !this.isEnabled(job.agentId) || Date.now() < job.resetAt + GRACE_MS || this.processing.has(job.agentId)) continue;
       this.processing.add(job.agentId);
       pending.push(this.fire(job).finally(() => this.processing.delete(job.agentId)));
     }
     await Promise.all(pending);
   }
   private async fire(job: Job) {
+    const generation = this.generation(job.agentId);
+    const current = () => !this.stopped && this.jobs.get(job.agentId) === job &&
+      !this.runningTurns.has(job.agentId) && this.generation(job.agentId) === generation && this.isEnabled(job.agentId);
     try {
       const snap = JSON.parse(await cli(["inspect", job.agentId, "--json"])) as Snapshot;
-      if (this.stopped || this.jobs.get(job.agentId) !== job || !this.isEnabled(job.agentId)) return;
+      if (!current()) return;
       if (snap.Id !== job.agentId || snap.Archived || !["idle", "error"].includes(snap.Status) || snap.UpdatedAt !== job.updatedAt || snap.PendingPermissions?.length) {
-        await this.cancel(job.agentId);
+        this.cancel(job.agentId);
         console.info("会话状态已改变，未自动继续：", job.agentId);
         return;
       }
-      if (!await this.canResume(job.agentId)) {
-        await this.cancel(job.agentId);
+      const canResume = await this.canResume(job.agentId);
+      if (!current()) return;
+      if (!canResume) {
+        this.cancel(job.agentId);
         console.info("会话已迁移、待审或已归档，未自动继续：", job.agentId);
         return;
       }
-      if (this.stopped || this.jobs.get(job.agentId) !== job || !this.isEnabled(job.agentId)) return;
       job.phase = "sending";
       this.save();
       await cli(["send", job.agentId, PROMPT, "--no-wait", "--json"]);

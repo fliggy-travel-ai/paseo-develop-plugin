@@ -37,7 +37,9 @@
     - `recovered`：已到时间且自动继续关着。额度已恢复，标签保留；用户开启自动继续后，下一次检查（30 秒内）继续。
   - 标签文字：`recovered` 为“额度 · 已恢复，未开自动继续”。其他状态在自动继续关着时为“额度 · 未开自动继续”；开着时为“额度 · 2小时05分后继续”（`waiting`）、“额度 · 预计 2小时05分后恢复”（`estimated`）、“额度 · 正在继续”或“额度 · 等待恢复”。点开后是「额度恢复后自动继续」开关和精确到秒的说明。开关与卡片共用 `claude-accounts.set-auto-resume`、`enabled-agents.json` 和 `disabled-agents.json`。
   - 客户端共享状态：卡片、标签和弹出层读同一份客户端状态（`client/quota-resume/waits-store.ts`）。任一处切换开关后，其他处在保存期间就显示新值；保存失败时一起恢复原值。每个请求按开始顺序编号，只采用最新的结果：较早开始的全量轮询不覆盖较新的单会话读取；保存期间或保存完成前开始的读取不覆盖选择。全量轮询不重叠。
-  - 客户端每 15 秒读一次 `quota-waits` 并重算标签文字；偶发读取失败保留上次结果，连续三次失败清空标签。会话开始新轮次（已继续）、发送完成、归档，或补查期限（6 小时）结束而未排上任务时，服务端删除检测记录和任务，标签随之消失。
+  - 客户端每 15 秒读一次 `quota-waits` 并重算标签文字。偶发读取失败保留上次结果，连续三次失败清空标签。会话开始新轮次时保留已排上的任务和标签，暂缓发送继续消息。旧轮次尚在进行的补查或发送前核对失效。
+  - 新轮次仍因额度用尽结束，且原重置时间未到时，只更新任务中的会话快照时间，标签沿用原来的继续时间。正常结束、取消或原重置时间已到时，清除旧任务。如果额度仍耗尽，重新查额度。继续消息发送完成、会话归档，或补查期限结束而未排上任务时，标签也会消失。
+  - 轮次运行标记只保存在内存中。重载后，待发送任务仍使用所保存的快照时间核对会话。快照时间不一致就取消任务。发送结果未知时停止自动重试。
   - 插件重启时载入未过期的检测记录，再列出已有会话并逐个检查；列出成功后，已不在等额度的会话（例如已在运行）的记录被删除。列出失败时保留记录，下一次检查（30 秒后）重试；单个会话检查失败时保留它的记录，直到补查期限结束。
 - **状态文件损坏与停止**：`jobs.json`、`enabled-agents.json`、`disabled-agents.json` 或 `detections.json` 读不出内容时，报错（插件日志和设置页的错误信息），保留原文件，不覆盖：
   - `jobs.json` 损坏：不记录额度用尽、不排任务、不发送继续消息，不显示额度标签。
@@ -84,6 +86,7 @@
 迁入 `event-notifications`（用 2026-11-08 修好启动重试的那份）中的升级通知。插件不自动代答：问答模式（`answer.presence`）控制是否播报语音提醒，升级通知按时段规则把未答提问发给总控（Grok），由总控按用户选择画像决定。
 
 - **范围**：主会话（置顶工作区中的会话）的提问和错误；独立浏览器扩展上报的网页提问（未绑定到原生提问时，通过 `enqueueExternal` 进入升级通道，问题结束时通过 `closeExternal` 自动结束待办记录）；新建项目和新建工作区（`escalation.newObjects`）；额度报警（`escalation.quotaAlerts`）。
+- **主会话额度错误**：轮次失败和会话变为出错都可触发升级。能从错误文字解析出额度重置时间时，按会话 ID 和重置时间戳去重。状态快照缺少可用的错误文字时，读取同一轮的时间线。去重键随首次入队保存，事件送达、过期或插件重载后仍有效。无法解析重置时间时，沿用各入口的去重方式。
 - **asked 负载扩展字段**（`schemaVersion: 1` 保持不变）：`questionSummary.text` 取第一个问题的正文（`input.questions[0].question`），顶层追加 `serverId`、`needId`、`workspaceTitle`、`requestId`、`answerVia`（`paseo-permission` | `cloud-session` | `browser-only`）、`prompts`（含 `answerKey` 与 `options`，覆盖 `AskUserQuestion`、`request_user_input`、`request_user_input_async`）、`audience`（`{ ownerOnly, category, reason }`，按优先级匹配 `daily_task`、`retro_review`、`local_confirm`、`final_acceptance`、`login_verification`、`payment`、`destructive_cleanup`，合并与发布不标 `ownerOnly`；本机确认关键词可在 `machine.json` 的 `ownerOnly.localKeywords` 或 `escalation.ownerOnly.localKeywords` 配置）、`presence`（`{ mode, source }`）、`features`（`['prompts', 'audience', 'serverId']`）。工作区表始终通过 `watchWorkspaces` 维护，不受 `newObjects` 开关影响。
 - **时段规则**：`timezone`（默认 `Asia/Singapore`）、`immediate`（立即时段，默认每天 01:00–09:30、工作日 12:00–14:00，左闭右开）、`delayMinutes`（时段外等待的分钟数）。时段外的问题等满 `delayMinutes` 后升级，进入立即时段马上升级。**默认 `delayMinutes` 是 0（全天立即），与旧插件的实际行为一致**——旧插件文档写“其他时段等 30 分钟”，但代码里这条规则没有接入。要启用文档里的规则，把它设为 30。
 - **只有实际发送**：影子模式已删除。`machine.json` 的 `escalation.delivery` 或页面旧设置（`escalation/settings.json`）写着 `shadow` 时照常读取，按实际发送处理，日志提示可以删掉这一项。去重记录只用 `state.json`；旧的 `state-shadow.json` 不读不写，文件保留不动。

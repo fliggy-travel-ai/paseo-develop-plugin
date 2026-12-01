@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
+import { parseQuotaResetAt, QUOTA_LIMIT_TEXT } from '../../../shared/claude-accounts.ts';
 import type { EscalationSnapshot } from '../../../shared/escalation.ts';
 import type { Question } from '../../../shared/presence.ts';
 import type { SharedDaemon } from '../../core/daemon.ts';
@@ -11,7 +12,7 @@ import { summarizeError } from '../../core/modules.ts';
 import { Attempt } from '../../core/attempt.ts';
 import { createAuditWriter } from '../../notify/audit.ts';
 import type { NotifyConfig } from '../../notify/config.ts';
-import { Engine, expireOutbox, type Notice } from '../../notify/engine.ts';
+import { Engine, expireOutbox, quotaErrorKey, type Notice } from '../../notify/engine.ts';
 import { duplicateWorkspaceIds, type AgentInfo, type WorkspaceInfo } from '../../notify/protocol.ts';
 import { questionRequest } from '../../notify/routing.ts';
 import { EscalationScheduleSchema, holdAsked } from '../../notify/schedule.ts';
@@ -53,6 +54,12 @@ export interface EscalationOptions {
 const WEBHOOK_CACHE_MS = 60_000;
 /** 定时对账间隔：补上漏掉的钩子和订阅推送（重载、连接中断、跨重启的存量记录）。 */
 const RECONCILE_MS = 60_000;
+
+function quotaFailureKey(agentId: string, text: string | undefined, at: number): string | undefined {
+  if (!text || !(QUOTA_LIMIT_TEXT.test(text) || isQuotaError(text))) return;
+  const resetAt = parseQuotaResetAt(text, at);
+  if (resetAt !== null) return quotaErrorKey(agentId, resetAt);
+}
 
 /**
  * 升级通知运行时。主会话（置顶工作区中的会话）的提问和错误按时段规则送到 Grok webhook；
@@ -243,9 +250,13 @@ export class EscalationRuntime {
       });
     }));
     attempt.add(server.addHook('agent.turn.after', async e => {
+      const at = Date.now();
       await engine.serial(async () => {
         await refreshRoles(); updateAgent(e.agent as never);
-        if (config.mains.includes(e.agent.id) && e.outcome.kind === 'failed') await engine.turnEnded(e.agent.id, e.turnId, e.outcome);
+        if (config.mains.includes(e.agent.id) && e.outcome.kind === 'failed') {
+          const key = quotaFailureKey(e.agent.id, e.outcome.error.message, at);
+          await engine.turnEnded(e.agent.id, e.turnId, e.outcome, undefined, at, key);
+        }
         await tick();
       });
       // 主会话因限额失败的轮次立即触发额度报警，其余交给周期巡检。
@@ -256,7 +267,7 @@ export class EscalationRuntime {
     const { subscription } = await paseo.agents.list({ subscribe: {}, signal: this.lifetime.signal });
     attempt.add(() => { void subscription.release().catch(() => {}); });
     attempt.check();
-    const statuses = new Map<string, string>();
+    const statuses = new Map<string, { status: string; turnId?: string }>();
     const settle = async (agent: Parameters<typeof agentView>[0] & { id: string }) => {
       if (this.records.agentsWithOpen().includes(agent.id)) await reconciler.settle(agent.id, agentView(agent));
     };
@@ -269,7 +280,7 @@ export class EscalationRuntime {
           for (const { agent } of entries) updateAgent(agent as never);
           for (const { agent } of entries) {
             updateAgent(agent as never);
-            statuses.set(agent.id, agent.status);
+            statuses.set(agent.id, { status: agent.status, turnId: agent.activeTurn?.turnId });
             await settle(agent);
             if (config.mains.includes(agent.id)) for (const request of agent.pendingPermissions ?? []) await asked(agent, request as never);
           }
@@ -281,14 +292,35 @@ export class EscalationRuntime {
         // 移出列表（例如归档）时逐个查询现状，不凭移出本身结束。
         if (message.payload.kind !== 'upsert') { const { agentId } = message.payload; run(async () => { listed.delete(agentId); refreshClassification(); await reconciler.sweep(); }); return; }
         const agent = message.payload.agent;
+        const receivedAt = Date.now();
         run(async () => {
           listed.add(agent.id);
           updateAgent(agent as never);
           await settle(agent);
           const previous = statuses.get(agent.id);
-          statuses.set(agent.id, agent.status);
-          if (previous && previous !== agent.status && agent.status === 'error' && config.mains.includes(agent.id))
-            await engine.enqueue('error', agent.id, { previous, status: agent.status }, `state:${randomUUID()}`);
+          statuses.set(agent.id, { status: agent.status, turnId: agent.activeTurn?.turnId });
+          if (previous && previous.status !== agent.status && agent.status === 'error' && config.mains.includes(agent.id)) {
+            const updatedAt = Date.parse(agent.updatedAt);
+            const at = Number.isFinite(updatedAt) ? updatedAt : receivedAt;
+            let key = quotaFailureKey(agent.id, agent.lastError, at);
+            if (!key && previous.turnId) {
+              // 状态快照可能没有错误原文。只取刚结束的同一轮，以免把上一轮的额度错误用到本轮。
+              try {
+                const page = await paseo.agents.ref(agent.id).timeline.refetch({ direction: 'tail', limit: 1, wholeTurns: true });
+                for (const { turnId, item, timestamp } of [...page.entries].reverse()) {
+                  if (turnId !== previous.turnId) continue;
+                  const text = item.type === 'error' || item.type === 'notification' ? item.message
+                    : item.type === 'assistant_message' ? item.text : undefined;
+                  const itemAt = Date.parse(timestamp);
+                  key = quotaFailureKey(agent.id, text, Number.isFinite(itemAt) ? itemAt : at);
+                  if (key) break;
+                }
+              } catch {
+                this.log('无法读取出错轮次的时间线，使用会话状态记录升级事件');
+              }
+            }
+            await engine.enqueue('error', agent.id, { previous: previous.status, status: agent.status }, key ?? `state:${randomUUID()}`);
+          }
           for (const request of agent.pendingPermissions ?? []) await asked(agent, request as never);
           await tick();
         });
