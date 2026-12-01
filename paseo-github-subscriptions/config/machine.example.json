@@ -167,6 +167,7 @@
     "prPollMinutes": 5,
     "prMinRateRemaining": 500,
     "remoteTimeoutMs": 5000,
+    "retentionDays": 14,
     "alertContext": true,
     "alertStuck": true,
     "needYouSpeech": true

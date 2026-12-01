@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -14,12 +14,12 @@ import {
 } from '../shared/task-overview.ts';
 import { decideInjection, checkCaller } from '../server/modules/task-overview-registry/access.ts';
 import { NeedStore, NeedFileCorruptError } from '../server/modules/task-overview-registry/store.ts';
-import { RegistryService, type RegistryPorts, type SessionInfo } from '../server/modules/task-overview-registry/service.ts';
+import { RegistryService, closedAtFor, explorerDefaultKey, type RegistryPorts, type SessionInfo } from '../server/modules/task-overview-registry/service.ts';
 import { FactsCollector, type CollectPort } from '../server/modules/task-overview-registry/collect.ts';
 import { factsFromSnapshot, type SnapshotLike } from '../server/modules/task-overview-registry/fallback.ts';
 import { PrTracker, prFactsFrom, prTarget } from '../server/modules/task-overview-registry/pr.ts';
 import { TASK_OVERVIEW_SECTION_DEFAULT, TaskOverviewSectionSchema } from '../server/modules/task-overview-registry/config.ts';
-import { taskOverviewRegistryModule } from '../server/modules/task-overview-registry/index.ts';
+import { taskOverviewRegistryModule, untilAborted } from '../server/modules/task-overview-registry/index.ts';
 import { parseRpcArgs } from '../scripts/rpc-lib.ts';
 import { DeadlineError } from '../server/core/hosts.ts';
 
@@ -44,28 +44,34 @@ function fact(id: string, overrides: Partial<SnapshotLike> = {}): TaskOverviewSe
 
 const mainCaller = (labels: Record<string, string> = { role: 'main', need: '2643' }): SessionInfo => ({ agentId: 'main-1', workspaceId: WS, title: '主会话', labels });
 
-function harness(options: { facts?: TaskOverviewSessionFacts[]; pinned?: string[]; prs?: Map<string, PrFacts> } = {}) {
+function harness(options: { facts?: TaskOverviewSessionFacts[]; pinned?: string[]; prs?: Map<string, PrFacts>; mainWorkspaces?: string[] | Error } = {}) {
   const dir = tempDir();
   const store = new NeedStore(join(dir, 'task-overview', 'needs'));
   let now = T0;
   const sent: { agentId: string; text: string }[] = [];
   const logs: string[] = [];
-  const state = { facts: options.facts ?? [], workspaceTitle: '2643【开发中】任务概览' as string | null };
+  const forgotten: string[] = [];
+  const state = { facts: options.facts ?? [], workspaceTitle: '2643【开发中】任务概览' as string | null, collects: 0 };
   const sessions = new Map<string, SessionInfo>([['main-1', mainCaller()]]);
   const ports: RegistryPorts = {
     now: () => now,
     selfHostId: async () => SELF,
     readRoles: async () => ({ pinned: new Set(options.pinned ?? [WS]), archived: new Set() }),
+    hasMainSession: async workspaceId => {
+      if (options.mainWorkspaces instanceof Error) throw options.mainWorkspaces;
+      return (options.mainWorkspaces ?? []).includes(workspaceId);
+    },
     workspaceTitle: async () => state.workspaceTitle,
     readSession: async id => sessions.get(id) ?? null,
-    collect: async () => ({ facts: state.facts, hosts: [{ hostId: SELF, name: '本机', state: 'ok', error: null, collectedAt: new Date(now).toISOString() }], notes: new Map() }),
+    collect: async () => { state.collects += 1; return { facts: state.facts, hosts: [{ hostId: SELF, name: '本机', state: 'ok', error: null, collectedAt: new Date(now).toISOString() }], notes: new Map() }; },
     prs: () => options.prs ?? new Map(),
     sendMessage: async (agentId, text) => { sent.push({ agentId, text }); },
     log: line => { logs.push(line); },
+    forgetNeed: need => { forgotten.push(need); },
   };
-  const service = new RegistryService(store, ports, TASK_OVERVIEW_DEFAULTS);
+  const service = new RegistryService(store, ports, TASK_OVERVIEW_DEFAULTS, { retentionDays: 14 });
   return {
-    dir, store, service, state, sent, logs, sessions,
+    dir, store, service, state, sent, logs, sessions, forgotten,
     advance: (ms: number) => { now += ms; },
     file: (need = '2643') => JSON.parse(readFileSync(join(store.directory, `${need}.json`), 'utf8')) as TaskOverviewNeedFile,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
@@ -393,6 +399,24 @@ test('界面 RPC：自动选中每设备只做一次；补关联只给主会话�
   } finally { h.cleanup(); }
 });
 
+test('未登记的工作区：有 role=main 会话或已置顶都返回 not-registered，两者都没有才返回 no-main', async () => {
+  const h = harness({ pinned: ['ws-pinned'], mainWorkspaces: ['ws-labelled'] });
+  try {
+    assert.equal((await h.service.view('ws-labelled')).status, 'not-registered', '没有置顶、但有 role=main 会话');
+    assert.equal((await h.service.view('ws-pinned')).status, 'not-registered', '置顶、没有 role=main 会话');
+    const none = await h.service.view('ws-none');
+    assert.equal(none.status, 'no-main');
+    assert.equal(none.message, '这个工作区没有主会话');
+    assert.deepEqual(await h.service.markExplorerDefault('ws-labelled', 'dev-1'), { already: true }, '没有登记需求时不自动打开');
+  } finally { h.cleanup(); }
+  const broken = harness({ pinned: [], mainWorkspaces: new Error('守护进程断开') });
+  try {
+    const view = await broken.service.view('ws-any');
+    assert.equal(view.status, 'error', '读不到会话时报错，不按没有主会话处理');
+    assert.match(view.message ?? '', /守护进程断开/);
+  } finally { broken.cleanup(); }
+});
+
 test('订阅：开始时先推完整视图，之后只在变化时推', async () => {
   const h = harness();
   try {
@@ -487,7 +511,7 @@ test('汇总：对方没有 RPC 时标 old-plugin 用快照；超时用上次缓
   let mode: 'ok' | 'missing' | 'timeout' = 'ok';
   const collector = new FactsCollector(collectPort({
     remoteFacts: async (hostId, agentIds, need) => {
-      if (mode === 'missing') throw new Error('Unknown plugin RPC method task-overview.session-facts');
+      if (mode === 'missing') throw new Error('Plugin github-subscriptions does not contribute RPC task-overview.session-facts');
       if (mode === 'timeout') throw new DeadlineError('来源主机响应超时');
       return collectPort({}).remoteFacts(hostId, agentIds, need);
     },
@@ -549,4 +573,194 @@ test('machine.json 区块 taskOverview：默认值等于契约阈值，未知字
 test('rpc.ts 允许列表包含只读的 task-overview.events', () => {
   assert.equal(parseRpcArgs(['task-overview.events', '{"need":"2643"}']).method, 'task-overview.events');
   assert.throws(() => parseRpcArgs(['task-overview.view', '{}']));
+});
+
+// ---------------------------------------------------------------------------
+// 全量审查第一批修复
+// ---------------------------------------------------------------------------
+
+test('订阅：已中止的信号不注册订阅者；处理函数等到中止才结束，期间能收到第二次推送', async () => {
+  const h = harness();
+  try {
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    const aborted = new AbortController();
+    aborted.abort();
+    const pushes: unknown[] = [];
+    await h.service.watch(WS, view => { pushes.push(view); }, aborted.signal);
+    assert.equal(pushes.length, 0);
+    assert.deepEqual(h.service.watchedWorkspaces(), []);
+
+    // 模拟模块里的处理函数：watch 后等 signal 中止。
+    const controller = new AbortController();
+    let finished = false;
+    const statuses: string[] = [];
+    const handler = (async () => {
+      await h.service.watch(WS, view => { statuses.push(view.tickets.map(node => node.status).join(',')); }, controller.signal);
+      await untilAborted(controller.signal);
+      finished = true;
+    })();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(finished, false, '推完第一份视图后处理函数不结束');
+    await h.service.update(mainCaller(), update({ changes: [{ op: 'ticket.state', ticket: 't1', state: 'done' }] }));
+    await h.service.refreshWorkspace(WS);
+    assert.deepEqual(statuses, ['todo,todo', 'done,todo']);
+    controller.abort();
+    await handler;
+    assert.equal(finished, true);
+  } finally { h.cleanup(); }
+});
+
+test('停止：halt 后后台推导在检查点退出，合并请求读取不再读下一个链接', async () => {
+  const h = harness();
+  try {
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    await h.service.register({ ...mainCaller({ role: 'main', need: '77' }), workspaceId: 'ws-77' }, TWO_TICKETS);
+    const before = h.state.collects;
+    h.service.halt();
+    await h.service.refreshAll();
+    assert.equal(h.state.collects, before, '停止后不再推导');
+    await assert.rejects(h.service.build('2643'), /插件已停止/);
+
+    let reads = 0;
+    let tracker: PrTracker;
+    tracker = new PrTracker({
+      available: () => true,
+      remaining: async () => null,
+      read: async () => { reads += 1; tracker.stop(); return {}; },
+      now: () => T0,
+    }, 0);
+    assert.equal(await tracker.refresh(['https://github.com/o/r/pull/1', 'https://github.com/o/r/pull/2']), 'skipped');
+    assert.equal(reads, 2, '第一个链接的两次读取结束后不再读第二个');
+    assert.equal(await tracker.refresh(['https://github.com/o/r/pull/1']), 'skipped');
+    assert.equal(reads, 2);
+  } finally { h.cleanup(); }
+});
+
+test('需求文件读取按修改时间缓存：没变时不重新解析；损坏错误也缓存；修好后恢复', async () => {
+  const dir = tempDir();
+  try {
+    const store = new NeedStore(join(dir, 'needs'));
+    const h = harness();
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    mkdirSync(store.directory, { recursive: true });
+    writeFileSync(join(store.directory, '2643.json'), readFileSync(join(h.store.directory, '2643.json')));
+    const first = await store.read('2643');
+    const second = await store.read('2643');
+    assert.ok(first && first === second, '修改时间没变时返回同一个对象，不重新解析');
+    writeFileSync(join(store.directory, '2643.json'), '{ 坏');
+    const error = await store.read('2643').catch(caught => caught);
+    assert.ok(error instanceof NeedFileCorruptError);
+    assert.equal(await store.read('2643').catch(caught => caught), error, '损坏错误按修改时间缓存');
+    writeFileSync(join(store.directory, '2643.json'), readFileSync(join(h.store.directory, '2643.json')));
+    assert.equal((await store.read('2643'))!.need, '2643');
+    h.cleanup();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('收尾：工作区阶段为「已完成」时写 closedAt；改回其他阶段时清除；暂停和解析不出时保持', async () => {
+  assert.equal(closedAtFor('已完成', null, 'T'), 'T');
+  assert.equal(closedAtFor('已完成', 'S', 'T'), 'S');
+  assert.equal(closedAtFor('开发中', 'S', 'T'), null);
+  assert.equal(closedAtFor('暂停', 'S', 'T'), 'S');
+  assert.equal(closedAtFor(null, 'S', 'T'), 'S');
+  const h = harness();
+  try {
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    h.state.workspaceTitle = '2643【已完成】任务概览';
+    await h.service.view(WS);
+    assert.equal(h.file().closedAt, new Date(T0).toISOString());
+    assert.equal(h.file().revision, 1, '收尾记录不改版本');
+  } finally { h.cleanup(); }
+});
+
+test('保留期：收尾超过 retentionDays 的需求文件原子删除并通知监听者；收尾不久的空闲轮询跳过推导', async () => {
+  const h = harness();
+  try {
+    const events: Array<{ need: string; file: unknown; status: string }> = [];
+    h.service.onView(event => { events.push({ need: event.need, file: event.file, status: event.view.status }); });
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    await h.service.register({ ...mainCaller({ role: 'main', need: '77' }), workspaceId: 'ws-77' }, TWO_TICKETS);
+    h.state.workspaceTitle = '2643【已完成】任务概览';
+    await h.service.view(WS);
+    h.state.workspaceTitle = '2643【开发中】任务概览';
+
+    // 收尾 15 天、最后更新也在 15 天前：77 照常推导，2643 删除。
+    h.advance(15 * 24 * 60 * 60_000);
+    events.length = 0;
+    await h.service.refreshAll();
+    assert.equal(existsSync(join(h.store.directory, '2643.json')), false);
+    assert.equal(readdirSync(h.store.directory).some(name => name.includes('.deleted') || name.includes('.tmp')), false, '不留临时文件');
+    assert.deepEqual(h.forgotten, ['2643']);
+    assert.ok(events.some(event => event.need === '2643' && event.file === null), '告警模块收到需求消失的通知');
+    assert.ok(events.some(event => event.need === '77' && event.status === 'ok'));
+    assert.equal((await h.service.view(WS)).status, 'not-registered');
+  } finally { h.cleanup(); }
+});
+
+test('空闲轮询：收尾但未过保留期、最近有更新的需求照常推导；收尾且很久没更新的跳过', async () => {
+  const h = harness();
+  try {
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    h.state.workspaceTitle = '2643【已完成】任务概览';
+    await h.service.view(WS);
+    const before = h.state.collects;
+    await h.service.refreshAll();
+    assert.equal(h.state.collects, before + 1, '刚收尾、最近有更新：照常推导');
+    // 手工把收尾时间改到保留期内、更新时间改到保留期外。
+    const file = h.file();
+    writeFileSync(join(h.store.directory, '2643.json'), JSON.stringify({ ...file, closedAt: new Date(T0 + 10 * 24 * 60 * 60_000).toISOString(), updatedAt: new Date(T0 - 20 * 24 * 60 * 60_000).toISOString() }));
+    h.advance(12 * 24 * 60 * 60_000);
+    const middle = h.state.collects;
+    await h.service.refreshAll();
+    assert.equal(h.state.collects, middle, '收尾且很久没更新：跳过');
+    assert.equal(existsSync(join(h.store.directory, '2643.json')), true, '未过保留期不删');
+  } finally { h.cleanup(); }
+});
+
+test('自动选中：按工作区和设备记录，接班到新工作区后还能自动选中一次', async () => {
+  const h = harness();
+  try {
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    assert.deepEqual(await h.service.markExplorerDefault(WS, 'dev-1'), { already: false });
+    assert.deepEqual(await h.service.markExplorerDefault(WS, 'dev-1'), { already: true });
+    assert.ok(h.file().explorerDefaults[explorerDefaultKey(WS, 'dev-1')]);
+    // 接班的主会话在新工作区写入后，需求属于新工作区。
+    await h.service.update({ ...mainCaller(), agentId: 'main-2', workspaceId: 'ws-next' }, update({ changes: [{ op: 'ticket.state', ticket: 't1', state: 'done' }] }));
+    assert.deepEqual(await h.service.markExplorerDefault('ws-next', 'dev-1'), { already: false });
+    assert.deepEqual(await h.service.markExplorerDefault('ws-next', 'dev-1'), { already: true });
+  } finally { h.cleanup(); }
+});
+
+test('事件编号：同一批两轮验收、两次退回都保留', async () => {
+  const h = harness();
+  try {
+    await h.service.register(mainCaller(), TWO_TICKETS);
+    await h.service.update(mainCaller(), update({ changes: [
+      { op: 'acceptance', ticket: 't1', round: 1, result: 'returned', reason: '按钮不对' },
+      { op: 'acceptance', ticket: 't1', round: 2, result: 'passed' },
+      { op: 'rework', from: '验证中', to: '开发中', note: '第一次退回' },
+      { op: 'rework', from: '验证中', to: '开发中', note: '第二次退回' },
+    ] }));
+    const events = h.file().events;
+    assert.equal(events.filter(event => event.kind === 'acceptance').length, 2);
+    assert.equal(events.filter(event => event.kind === 'rework').length, 2);
+    assert.equal(new Set(events.map(event => event.id)).size, events.length);
+  } finally { h.cleanup(); }
+});
+
+test('会话事实缓存：每轮只保留需求仍在引用或带本需求标签的会话；需求删除后整块丢掉', async () => {
+  let remoteSessions = [fact('old-1'), fact('remote-1')];
+  const collector = new FactsCollector(collectPort({
+    remoteFacts: async () => ({ hostId: 'srv-b', collectedAt: new Date(T0).toISOString(), sessions: remoteSessions.map(item => ({ ...item, hostId: 'srv-b' })), missing: [] }),
+  }));
+  const file = needFile();
+  file.tickets.t1!.sessions = ['remote-1', 'old-1'];
+  await collector.collect(file);
+  assert.equal(collector.cacheSize('2643'), 2);
+  file.tickets.t1!.sessions = ['remote-1'];
+  remoteSessions = [fact('remote-1')];
+  await collector.collect(file);
+  assert.equal(collector.cacheSize('2643'), 1, '不再引用的 old-1 被修剪');
+  collector.forget('2643');
+  assert.equal(collector.cacheSize(), 0);
 });

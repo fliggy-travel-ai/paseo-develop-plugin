@@ -1,7 +1,10 @@
 import { summarizeError } from '../../core/modules.ts';
+import { deadline } from '../../core/hosts.ts';
 import { isMainInstance, mainOf, type Module } from '../types.ts';
 import type { TaskOverviewSection } from '../task-overview-registry/config.ts';
 import { AlertsRuntime } from './runtime.ts';
+
+const SEND_TIMEOUT_MS = 15_000;
 
 /**
  * 任务概览告警与人工待办（fliggy-travel-ai/deepseek-harness#2643 工单 5）。
@@ -27,12 +30,18 @@ export const taskOverviewAlertsModule: Module = {
     const runtime = new AlertsRuntime({
       now: Date.now,
       readSession: async agentId => (await (await services.daemon.ready()).client.fetchAgent(agentId))?.agent ?? null,
-      send: async (agentId, text) => { await (await services.daemon.ready()).client.sendAgentMessage(agentId, text, { activeTurnBehavior: 'steer' }); },
+      // 发送设超时；超时按“结果未知”处理，不自动重发。
+      send: async (agentId, text) => {
+        const { client } = await services.daemon.ready();
+        await deadline(client.sendAgentMessage(agentId, text, { activeTurnBehavior: 'steer' }), SEND_TIMEOUT_MS);
+      },
       writeAlerts: (need, change) => registry.writeAlerts(need, change),
       announce: async (id, spokenName) => {
-        if (!main.isModuleRunning('answer.presence', machine)) return false;
-        try { return (await (await main.readyPresence()).announce(id, spokenName)).played; }
-        catch (error) { log(`语音播报失败：${summarizeError(error)}`); return false; }
+        if (!main.isModuleRunning('answer.presence', machine)) return 'skipped';
+        try {
+          const result = await (await main.readyPresence()).announce(id, spokenName);
+          return result.played ? 'played' : result.unknown ? 'unknown' : 'skipped';
+        } catch (error) { log(`语音播报失败：${summarizeError(error)}`); return 'skipped'; }
       },
       log,
     }, {

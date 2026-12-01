@@ -232,7 +232,7 @@ export function applyUpdate(current: TaskOverviewNeedFile | null, input: UpdateI
           ...(change.reason ? { reason: change.reason } : {}),
         };
         ticket.acceptance = [...ticket.acceptance.filter(item => item.round !== change.round), round].sort((a, b) => a.round - b.round);
-        events.push(acceptanceEvent({ at, ticket: ticket.key, title: ticket.title, round: change.round, result: change.result, ...(change.reason ? { reason: change.reason } : {}), by }));
+        events.push(acceptanceEvent({ at, ticket: ticket.key, title: ticket.title, round: change.round, result: change.result, ...(change.reason ? { reason: change.reason } : {}), by, seq: index }));
         break;
       }
       case 'stage': {
@@ -243,7 +243,7 @@ export function applyUpdate(current: TaskOverviewNeedFile | null, input: UpdateI
       }
       case 'rework':
         file.rework.push({ from: change.from, to: change.to, note: change.note, at, by });
-        events.push(reworkEvent({ at, from: change.from, to: change.to, note: change.note, by }));
+        events.push(reworkEvent({ at, from: change.from, to: change.to, note: change.note, by, seq: index }));
         break;
       case 'loop':
         file.loopMarks[change.sessionId] = { level: change.level, at, by, ...(change.problem ? { problem: change.problem } : {}) };

@@ -56,7 +56,7 @@ export function roleLabelOf(role: string | null | undefined): string {
   return ROLE_LABELS[role] ?? role;
 }
 
-/** 生命周期：已归档优先；否则主会话登记了 `replace` 交接、从这个会话交出时为被接替。 */
+/** 生命周期：已归档优先；否则被接替（主会话登记的 `replace` 交接，或接替者的父会话标签指向它，见 `replacedMap`）。 */
 export function sessionLifecycle(facts: Pick<TaskOverviewSessionFacts, 'agentId' | 'archivedAt'>, replacedBy: string | null): SessionLifecycle {
   if (facts.archivedAt) return 'archived';
   if (replacedBy) return 'replaced';
@@ -91,21 +91,23 @@ export function isRunningState(state: SessionState): boolean {
 
 /**
  * 上下文阈值：阈值取 smart zone 和“窗口上限 × 比例”中较小的一个。`estimate-input` 没有窗口上限，只用 smart zone。
- * 上下文未知且运行时间超过 `unknownReviewMinutes` 时，`needsManualCheck` 为 true。
+ * 上下文未知且当前这一轮已运行超过 `unknownReviewMinutes` 时，`needsManualCheck` 为 true。
+ * 从本轮开始时间起算，不从会话创建时间起算：守护进程重启后，旧会话开始新一轮时不会立即提示。
  */
 export function contextLevel(
-  facts: Pick<TaskOverviewSessionFacts, 'context' | 'createdAt'>,
+  facts: Pick<TaskOverviewSessionFacts, 'context' | 'activeTurnStartedAt'>,
   thresholds: Pick<TaskOverviewThresholds, 'smartZoneTokens' | 'contextWindowFraction' | 'unknownReviewMinutes'>,
   nowMs: number,
 ): ContextView {
   const { source, usedTokens, maxTokens } = facts.context;
   if (source === 'unknown' || usedTokens === undefined) {
-    const created = ms(facts.createdAt);
+    const turnStarted = ms(facts.activeTurnStartedAt);
     return {
       source: 'unknown',
+      ...(facts.context.unknownReason ? { unknownReason: facts.context.unknownReason } : {}),
       thresholdTokens: null,
       level: 'unknown',
-      needsManualCheck: created !== null && nowMs - created >= thresholds.unknownReviewMinutes * MINUTE,
+      needsManualCheck: turnStarted !== null && nowMs - turnStarted >= thresholds.unknownReviewMinutes * MINUTE,
     };
   }
   const windowLimit = source === 'provider' && maxTokens ? Math.floor(maxTokens * thresholds.contextWindowFraction) : Number.POSITIVE_INFINITY;
@@ -226,11 +228,34 @@ export function sortedTickets(tickets: Readonly<Record<string, TicketRecord>>): 
   return Object.values(tickets).sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
 }
 
-/** 被接替的会话：主会话登记的 `replace` 交接，后登记的覆盖先登记的。返回 被接替者 → 接替者。 */
-export function replacedMap(tickets: Readonly<Record<string, TicketRecord>>): Map<string, string> {
+export const PARENT_AGENT_LABEL = 'paseo.parent-agent-id';
+
+/**
+ * 被接替的会话，返回 被接替者 → 接替者（雏形第 4.2 节）：
+ * 1. 主会话登记的 `replace` 交接，后登记的覆盖先登记的；
+ * 2. 接替者的父会话标签 `paseo.parent-agent-id` 指向它，且两者关联同一个工单、接替者未归档。
+ *    只认同一工单内的父子关系，避免子会话自己开的助手会话把它标成被接替。
+ * 主会话登记优先。
+ */
+export function replacedMap(
+  tickets: Readonly<Record<string, TicketRecord>>,
+  links?: { byTicket: ReadonlyMap<string, readonly string[]>; facts: readonly Pick<TaskOverviewSessionFacts, 'agentId' | 'labels' | 'archivedAt'>[] },
+): Map<string, string> {
+  const result = new Map<string, string>();
+  if (links) {
+    const factsById = new Map(links.facts.map(fact => [fact.agentId, fact]));
+    for (const ids of links.byTicket.values()) {
+      const linked = new Set(ids);
+      for (const id of ids) {
+        const fact = factsById.get(id);
+        const parent = fact?.labels[PARENT_AGENT_LABEL];
+        if (!fact || fact.archivedAt || !parent || parent === id || !linked.has(parent)) continue;
+        result.set(parent, id);
+      }
+    }
+  }
   const records = Object.values(tickets).flatMap(ticket => ticket.handoffs).filter(record => record.kind === 'replace');
   records.sort((a, b) => a.at.localeCompare(b.at));
-  const result = new Map<string, string>();
   for (const record of records) result.set(record.from, record.to);
   return result;
 }
@@ -409,7 +434,7 @@ export function buildTaskOverviewView(input: BuildViewInput): TaskOverviewView {
   const titleOf = (key: string) => file.tickets[key]?.title ?? key;
   const factsById = new Map(input.facts.map(fact => [fact.agentId, fact]));
   const { byTicket, unlinked } = linkSessions(file, input.facts);
-  const replaced = replacedMap(file.tickets);
+  const replaced = replacedMap(file.tickets, { byTicket, facts: input.facts });
 
   // 会话卡片
   const ticketsOfSession = new Map<string, string[]>();
@@ -475,7 +500,9 @@ export function buildTaskOverviewView(input: BuildViewInput): TaskOverviewView {
     let line = d.line;
     let lineTone = d.lineTone;
     let problem: AttentionKind | null = d.attention?.kind ?? null;
-    if (loop && d.status !== 'blocked' && d.status !== 'done') {
+    // 兜圈子只在没有更高优先的卡点时改写状态牌：被阻塞、完成、在等你回答时保持原样，兜圈子留在 `loop` 作为次要标记。
+    const waitingYou = d.status === 'waiting' && d.waitingKind === 'user';
+    if (loop && d.status !== 'blocked' && d.status !== 'done' && !waitingYou) {
       label = loop.level === 'looping' ? '兜圈子' : '疑似兜圈子';
       tone = loop.level === 'looping' ? 'danger' : 'warn';
       line = `${label}：${loop.problem}`;

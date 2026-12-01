@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { TASK_OVERVIEW_DEFAULTS, type TaskOverviewNeedFile, type TaskOverviewSessionFacts, type TaskOverviewView } from '../shared/task-overview.ts';
 import { buildTaskOverviewView } from '../shared/task-overview-derive.ts';
 import { factsFromSnapshot, type SnapshotLike } from '../server/modules/task-overview-registry/fallback.ts';
-import { AlertsRuntime, type AlertsPort } from '../server/modules/task-overview-alerts/runtime.ts';
+import { AlertsRuntime, isUnknownOutcome, type AlertsPort } from '../server/modules/task-overview-alerts/runtime.ts';
+import { DeadlineError } from '../server/core/hosts.ts';
 import { recoveredKeys } from '../server/modules/task-overview-alerts/rules.ts';
 import { taskOverviewAlertsModule } from '../server/modules/task-overview-alerts/index.ts';
 import { TodoRuntime, type NeedYouTodo } from '../server/todo.ts';
@@ -44,7 +45,7 @@ function view(file: TaskOverviewNeedFile, facts: TaskOverviewSessionFacts[], now
   });
 }
 
-function harness(options: { sendFails?: boolean; announce?: boolean; mainArchived?: boolean } = {}) {
+function harness(options: { sendFails?: boolean; sendError?: string; announce?: boolean | 'unknown'; mainArchived?: boolean; writeFails?: boolean } = {}) {
   let alerts: TaskOverviewNeedFile['alerts'] = {};
   const sent: string[] = [];
   const spoken: string[] = [];
@@ -53,9 +54,13 @@ function harness(options: { sendFails?: boolean; announce?: boolean; mainArchive
   const port: AlertsPort = {
     now: () => now,
     readSession: async () => ({ archivedAt: options.mainArchived ? '2026-12-01T00:00:00Z' : null }),
-    send: async (_agentId, text) => { if (sendFails) throw new Error('发送超时'); sent.push(text); },
-    writeAlerts: async (_need, change) => { alerts = change({ ...alerts }); return alerts; },
-    announce: async id => { if (!options.announce) return false; spoken.push(id); return true; },
+    send: async (_agentId, text) => { sent.push(text); if (sendFails) throw new Error(options.sendError ?? 'Agent not found'); },
+    writeAlerts: async (_need, change) => { if (options.writeFails) throw new Error('磁盘已满'); alerts = change({ ...alerts }); return alerts; },
+    announce: async id => {
+      if (!options.announce) return 'skipped';
+      spoken.push(id);
+      return options.announce === 'unknown' ? 'unknown' : 'played';
+    },
     log: () => {},
   };
   const runtime = new AlertsRuntime(port, { alertContext: true, alertStuck: true, needYouSpeech: true, stuckMinutes: 15, unknownReviewMinutes: 45 });
@@ -63,8 +68,13 @@ function harness(options: { sendFails?: boolean; announce?: boolean; mainArchive
     const file = needFile({ alerts, ...fileOverrides });
     await runtime.handle({ need: '2643', file, view: view(file, facts, now, partial) });
   };
+  /** 用同一份旧文件连续推两次（模拟排队的旧视图）。 */
+  const handleStale = async (facts: TaskOverviewSessionFacts[], times: number) => {
+    const file = needFile({ alerts });
+    for (let index = 0; index < times; index++) await runtime.handle({ need: '2643', file, view: view(file, facts, now) });
+  };
   return {
-    runtime, sent, spoken, handle,
+    runtime, sent, spoken, handle, handleStale,
     alerts: () => alerts,
     advance: (ms: number) => { now += ms; },
     setSendFails: (value: boolean) => { sendFails = value; },
@@ -93,19 +103,23 @@ test('恢复后清除记录，再越过时再发；上下文暂时未知不算�
   assert.equal(h.sent.length, 2);
 });
 
-test('上下文未知：运行超过 unknownReviewMinutes 才提示一次人工检查；有数字后清除', async () => {
+test('上下文未知：本轮运行超过 unknownReviewMinutes 才提示一次人工检查；有数字后清除', async () => {
   const h = harness();
-  await h.handle([fact('c1', { ...running(), createdAt: new Date(T0 - 30 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 0, '不到 45 分钟');
-  await h.handle([fact('c1', { createdAt: new Date(T0 - 60 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 0, '空闲的会话不提示');
-  await h.handle([fact('c1', { ...running(), createdAt: new Date(T0 - 60 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0]!, /上下文用量未知.*超过 45 分钟.*人工检查/);
-  await h.handle([fact('c1', { createdAt: new Date(T0 - 60 * MIN).toISOString() })]);
-  await h.handle([fact('c1', { ...running(), createdAt: new Date(T0 - 70 * MIN).toISOString() })]);
-  assert.equal(h.sent.length, 1, '只提示一次，空闲后再运行也不重复');
-  await h.handle([fact('c1', { ...running(), ...ok, createdAt: new Date(T0 - 70 * MIN).toISOString() })]);
+  const old = { createdAt: new Date(T0 - 600 * MIN).toISOString() };
+  // 本轮开始得早，会同时触发“卡住”告警；这里只看上下文未知的提示。
+  const unknownSent = () => h.sent.filter(text => /上下文用量未知/.test(text));
+  await h.handle([fact('c1', { ...old, ...running(30) })]);
+  assert.equal(unknownSent().length, 0, '本轮不到 45 分钟；从本轮开始时间起算，不看会话创建时间');
+  await h.handle([fact('c1', old)]);
+  assert.equal(unknownSent().length, 0, '空闲的会话不提示');
+  await h.handle([fact('c1', { ...old, ...running(60) })]);
+  assert.equal(unknownSent().length, 1);
+  assert.match(unknownSent()[0]!, /上下文用量未知.*超过 45 分钟.*人工检查/);
+  assert.match(unknownSent()[0]!, /（(还没有用量数据|Provider 不报告上下文用量)/, '写明上下文未知的原因');
+  await h.handle([fact('c1', old)]);
+  await h.handle([fact('c1', { ...old, ...running(70) })]);
+  assert.equal(unknownSent().length, 1, '只提示一次，空闲后再运行也不重复');
+  await h.handle([fact('c1', { ...old, ...running(70), ...ok })]);
   assert.equal(h.alerts()['context-unknown:c1'], undefined);
 });
 
@@ -136,19 +150,40 @@ test('多个新条件合成一条消息；主会话和被接替会话不告警',
   assert.doesNotMatch(h.sent[0]!, /会话c2|main-1/);
 });
 
-test('发送失败不记为已发，下次推导再试；主会话已归档时不发', async () => {
+test('发送明确失败不记为已发，下次推导再试；主会话已归档时不发', async () => {
   const h = harness({ sendFails: true });
   await h.handle([fact('c1', { ...running(), ...near })]);
   assert.deepEqual(h.alerts(), {});
   h.setSendFails(false);
   await h.handle([fact('c1', { ...running(), ...near })]);
-  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent.length, 2);
   assert.ok(h.alerts()['context:c1']);
+  assert.equal(h.alerts()['context:c1']!.outcome, undefined);
 
   const archived = harness({ mainArchived: true });
   await archived.handle([fact('c1', { ...running(), ...near })]);
   assert.equal(archived.sent.length, 0);
   assert.deepEqual(archived.alerts(), {});
+});
+
+test('发送超时按结果未知：记为已尝试，不自动重发', async () => {
+  const h = harness({ sendFails: true, sendError: '来源主机响应超时' });
+  await h.handle([fact('c1', { ...running(), ...near })]);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.alerts()['context:c1']!.outcome, 'unknown');
+  await h.handle([fact('c1', { ...running(), ...near })]);
+  assert.equal(h.sent.length, 1, '结果未知时不重发');
+});
+
+test('发送成功后先更新内存记录：写盘失败、或排队的旧视图都不会重发', async () => {
+  const failing = harness({ writeFails: true });
+  await failing.handle([fact('c1', { ...running(), ...near })]);
+  await failing.handle([fact('c1', { ...running(), ...near })]);
+  assert.equal(failing.sent.length, 1, '写盘失败也不在本进程内重发');
+
+  const stale = harness();
+  await stale.handleStale([fact('c1', { ...running(), ...near })], 3);
+  assert.equal(stale.sent.length, 1);
 });
 
 const blocked = (at = '2026-12-01T07:40:00.000Z') => {
@@ -174,6 +209,35 @@ test('「需要你」：主会话登记的进入待办并播报一次；权限�
   await h.handle([fact('c1', running()), withPermission]);
   assert.deepEqual(h.runtime.needYou(), []);
   assert.deepEqual(Object.keys(h.alerts()), [], '卡点解除后清除播报记录');
+});
+
+test('「需要你」：播报回执未知时记为已尝试，不再自动重播，仍留在待办', async () => {
+  const h = harness({ announce: 'unknown' });
+  await h.handle([fact('c1', running())], { tickets: blocked() });
+  const key = h.runtime.needYou()[0]!.key;
+  assert.equal(h.alerts()[`need-you:${key}`]!.outcome, 'unknown');
+  await h.handle([fact('c1', running())], { tickets: blocked() });
+  assert.equal(h.spoken.length, 1);
+  assert.equal(h.runtime.needYou().length, 1);
+});
+
+test('「需要你」：需求消失、损坏或视图不是 ok 时从待办清除', async () => {
+  const h = harness({ announce: true });
+  await h.handle([fact('c1', running())], { tickets: blocked() });
+  assert.equal(h.runtime.needYou().length, 1);
+  const file = needFile({ tickets: blocked() });
+  await h.runtime.handle({ need: '2643', file: null, view: { ...view(file, []), status: 'error' } });
+  assert.deepEqual(h.runtime.needYou(), []);
+  await h.handle([fact('c1', running())], { tickets: blocked() });
+  assert.equal(h.runtime.needYou().length, 1);
+  await h.runtime.handle({ need: '2643', file, view: { ...view(file, []), status: 'error' } });
+  assert.deepEqual(h.runtime.needYou(), []);
+});
+
+test('发送结果分类：超时和断线算未知，其他错误算明确失败', () => {
+  assert.equal(isUnknownOutcome(new DeadlineError('来源主机响应超时')), true);
+  assert.equal(isUnknownOutcome(new Error('socket hang up')), true);
+  assert.equal(isUnknownOutcome(new Error('Agent not found')), false);
 });
 
 test('「需要你」：不在线或冷却中时不记为已播报，之后再试', async () => {

@@ -19,7 +19,7 @@ test('客户端入口注册主屏幕、开发自动化侧栏入口、Claude 会�
     assert.equal(handle.registry.settingsScreens.get('claude-membership')?.title, 'Claude 会员到期');
     assert.deepEqual(
       [...handle.registry.commands.keys()],
-      ['open-heartbeats', 'open-todo', 'qa-mode-online', 'qa-mode-offline', 'qa-mode-auto', 'pause-all'],
+      ['open-heartbeats', 'open-task-overview', 'open-todo', 'qa-mode-online', 'qa-mode-offline', 'qa-mode-auto', 'pause-all'],
     );
     await new Promise(r => setTimeout(r, 100));
     const renderer = createTestRenderer();

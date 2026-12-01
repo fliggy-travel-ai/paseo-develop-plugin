@@ -27,21 +27,45 @@ export interface RegistryPorts {
   now(): number;
   selfHostId(): Promise<string>;
   readRoles(): Promise<WorkspaceRoles>;
+  /** 工作区里是否有未归档、带 `role=main` 标签的会话。 */
+  hasMainSession(workspaceId: string): Promise<boolean>;
   workspaceTitle(workspaceId: string): Promise<string | null>;
   readSession(agentId: string): Promise<SessionInfo | null>;
   collect(file: TaskOverviewNeedFile): Promise<CollectedFacts>;
   prs(): ReadonlyMap<string, PrFacts>;
   sendMessage(agentId: string, text: string): Promise<void>;
   log(line: string): void;
+  /** 需求文件删除后，丢掉这个需求的会话事实缓存。 */
+  forgetNeed?(need: string): void;
+}
+
+export interface RegistryOptions {
+  /** 需求收尾（工作区名阶段为「已完成」）超过这么多天，删除需求文件；空闲轮询也不再处理。 */
+  retentionDays: number;
 }
 
 export interface ToolReply { text: string; isError?: boolean }
 
 type Push = (view: TaskOverviewView) => Promise<void> | void;
-/** 每次推导出视图后通知（告警模块用）。`file` 是写完事件后的需求文件。 */
-export type ViewListener = (event: { need: string; file: TaskOverviewNeedFile; view: TaskOverviewView }) => void;
+/**
+ * 每次推导出视图后通知（告警模块用）。`file` 是写完事件后的需求文件。
+ * 需求文件不存在、损坏或推导失败时 `file` 为 null，`view.status` 为 `error`。
+ */
+export type ViewListener = (event: { need: string; file: TaskOverviewNeedFile | null; view: TaskOverviewView }) => void;
 type AlertRecords = TaskOverviewNeedFile['alerts'];
 interface Watcher { push: Push; last: string | null }
+
+/** 自动选中「任务概览」的记录键：工作区加设备。 */
+export const explorerDefaultKey = (workspaceId: string, deviceKey: string) => `${workspaceId}:${deviceKey}`;
+
+/** 工作区名阶段为「已完成」时记收尾时间；阶段改回其他主流程阶段时清除；解析不出或暂停时保持原值。 */
+export function closedAtFor(stage: TaskOverviewView['stages']['current'], previous: string | null, at: string): string | null {
+  if (stage === '已完成') return previous ?? at;
+  if (stage && stage !== '暂停') return null;
+  return previous;
+}
+
+const NOT_REGISTERED_MESSAGE = '主会话还没有登记任务概览。主会话调用 task_overview_register 登记后，这里显示需求和工单。';
 
 /** 比较视图是否变化时去掉每次都会变的采集时间。 */
 const comparable = (view: TaskOverviewView) => JSON.stringify({ ...view, collectedAt: '', hosts: view.hosts.map(host => ({ ...host, collectedAt: null })) });
@@ -54,6 +78,7 @@ export class RegistryService {
   private readonly store: NeedStore;
   private readonly ports: RegistryPorts;
   private thresholds: TaskOverviewThresholds;
+  private readonly retentionMs: number;
   /** 工作区 → 需求键（最近一次读到的需求文件）。 */
   private readonly byWorkspace = new Map<string, string>();
   /** 需求键 → 上一次视图，用来比较生成事件。 */
@@ -64,11 +89,14 @@ export class RegistryService {
   private readonly viewListeners = new Set<ViewListener>();
   private stopped = false;
 
-  constructor(store: NeedStore, ports: RegistryPorts, thresholds: TaskOverviewThresholds) {
+  constructor(store: NeedStore, ports: RegistryPorts, thresholds: TaskOverviewThresholds, options: RegistryOptions = { retentionDays: 14 }) {
     this.store = store;
     this.ports = ports;
     this.thresholds = thresholds;
+    this.retentionMs = options.retentionDays * 24 * 60 * 60_000;
   }
+
+  get isStopped(): boolean { return this.stopped; }
 
   private iso() { return new Date(this.ports.now()).toISOString(); }
 
@@ -103,13 +131,21 @@ export class RegistryService {
     return this.byWorkspace.get(workspaceId) ?? null;
   }
 
+  /**
+   * 没有需求文件的工作区：有未归档、带 `role=main` 标签的会话，或者工作区已置顶（主会话独占置顶工作区），
+   * 都算主会话工作区，返回 `not-registered`；两者都不满足才返回 `no-main`。
+   */
   private async unregisteredView(workspaceId: string): Promise<TaskOverviewView> {
     const nowMs = this.ports.now();
+    let main: boolean;
+    try { main = await this.ports.hasMainSession(workspaceId); }
+    catch (error) { return emptyTaskOverviewView({ workspaceId, status: 'error', message: `无法读取工作区的会话：${summarizeError(error)}`, nowMs }); }
+    if (main) return emptyTaskOverviewView({ workspaceId, status: 'not-registered', message: NOT_REGISTERED_MESSAGE, nowMs });
     let roles: WorkspaceRoles;
     try { roles = await this.ports.readRoles(); }
     catch (error) { return emptyTaskOverviewView({ workspaceId, status: 'error', message: `无法确定工作区是否置顶：${summarizeError(error)}`, nowMs }); }
     return roles.pinned.has(workspaceId)
-      ? emptyTaskOverviewView({ workspaceId, status: 'not-registered', message: '主会话还没有登记任务概览。主会话调用 task_overview_register 登记后，这里显示需求和工单。', nowMs })
+      ? emptyTaskOverviewView({ workspaceId, status: 'not-registered', message: NOT_REGISTERED_MESSAGE, nowMs })
       : emptyTaskOverviewView({ workspaceId, status: 'no-main', message: '这个工作区没有主会话', nowMs });
   }
 
@@ -129,13 +165,30 @@ export class RegistryService {
   /** 同一需求的推导串行执行，前一次结束后再开始，事件比较不会重复。 */
   build(need: string): Promise<TaskOverviewView> {
     const previous = this.builds.get(need) ?? Promise.resolve(null);
-    const next = previous.catch(() => null).then(() => this.buildOnce(need));
+    const next = previous.catch(() => null).then(async () => {
+      try { return await this.buildOnce(need); }
+      catch (error) {
+        // 需求消失、损坏或推导失败：告诉监听者，告警模块据此清掉这个需求的「需要你」。
+        const view = emptyTaskOverviewView({ workspaceId: this.store.cached(need)?.workspaceId ?? '', status: 'error',
+          message: error instanceof NeedFileCorruptError ? error.message : `任务概览读取失败：${summarizeError(error)}`, nowMs: this.ports.now() });
+        this.notify({ need, file: null, view });
+        throw error;
+      }
+    });
     this.builds.set(need, next);
     void next.finally(() => { if (this.builds.get(need) === next) this.builds.delete(need); }).catch(() => {});
     return this.track(next);
   }
 
+  private notify(event: Parameters<ViewListener>[0]) {
+    if (this.stopped) return;
+    for (const listener of this.viewListeners) {
+      try { listener(event); } catch (error) { this.ports.log(`任务概览视图监听出错：${summarizeError(error)}`); }
+    }
+  }
+
   private async buildOnce(need: string): Promise<TaskOverviewView> {
+    if (this.stopped) throw new Error('插件已停止');
     const file = await this.store.read(need);
     if (!file) throw new Error(`需求 ${need} 没有登记`);
     const [collected, workspaceTitle] = await Promise.all([
@@ -150,13 +203,19 @@ export class RegistryService {
     const previous = this.lastViews.get(need) ?? null;
     const events = diffTaskOverviewViews(previous, view, view.collectedAt);
     const lastStage = nextLastStage(view.stages.current, file.lastStage);
+    const closedAt = closedAtFor(view.stages.current, file.closedAt, view.collectedAt);
     this.lastViews.set(need, view);
-    if ((events.length || lastStage !== file.lastStage) && !this.stopped) {
+    if ((events.length || lastStage !== file.lastStage || closedAt !== file.closedAt) && !this.stopped) {
       try {
         const saved = await this.store.mutate(need, current => {
           if (!current) return { file: null, result: null };
           // 插件推导的写入不改 revision。
-          const updated: TaskOverviewNeedFile = { ...current, events: appendEvents(current.events, events), lastStage: nextLastStage(view.stages.current, current.lastStage) };
+          const updated: TaskOverviewNeedFile = {
+            ...current,
+            events: appendEvents(current.events, events),
+            lastStage: nextLastStage(view.stages.current, current.lastStage),
+            closedAt: closedAtFor(view.stages.current, current.closedAt, view.collectedAt),
+          };
           return { file: updated, result: updated };
         });
         if (saved) view.events = latestEvents(saved.events);
@@ -164,12 +223,7 @@ export class RegistryService {
         if (!this.stopped) this.ports.log(`任务概览事件写入失败（需求 ${need}）：${summarizeError(error)}`);
       }
     }
-    if (!this.stopped) {
-      const latest = this.store.cached(need) ?? file;
-      for (const listener of this.viewListeners) {
-        try { listener({ need, file: latest, view }); } catch (error) { this.ports.log(`任务概览视图监听出错：${summarizeError(error)}`); }
-      }
-    }
+    this.notify({ need, file: this.store.cached(need) ?? file, view });
     return view;
   }
 
@@ -198,6 +252,7 @@ export class RegistryService {
 
   /** 订阅开始时先推完整视图，之后视图变化时推。 */
   async watch(workspaceId: string, push: Push, signal: AbortSignal): Promise<void> {
+    if (signal.aborted || this.stopped) return;
     const watcher: Watcher = { push, last: null };
     const set = this.watchers.get(workspaceId) ?? new Set<Watcher>();
     set.add(watcher);
@@ -229,15 +284,40 @@ export class RegistryService {
     }
   }
 
-  /** 后台推导全部需求，写事件。有订阅者的工作区顺带推送。 */
+  /**
+   * 后台推导：只处理没收尾、或最近 `retentionDays` 内有更新的需求，写事件。有订阅者的工作区顺带推送。
+   * 收尾超过保留期的需求文件删除（插件自己的数据保留期）。
+   */
   async refreshAll(): Promise<void> {
+    if (this.stopped) return;
     const needs = await this.scan();
+    const nowMs = this.ports.now();
     for (const need of needs) {
       if (this.stopped) return;
       const file = this.store.cached(need);
-      if (!file || file.closedAt) continue;
+      if (!file) continue;
+      if (file.closedAt && nowMs - Date.parse(file.closedAt) > this.retentionMs) {
+        await this.expire(need, nowMs);
+        continue;
+      }
+      if (file.closedAt && nowMs - Date.parse(file.updatedAt) > this.retentionMs) continue;
       if (this.watchers.has(file.workspaceId)) await this.refreshWorkspace(file.workspaceId).catch(() => {});
       else await this.build(need).catch(error => { if (!this.stopped && !(error instanceof NeedFileCorruptError)) this.ports.log(`任务概览推导失败（需求 ${need}）：${summarizeError(error)}`); });
+    }
+  }
+
+  /** 删除收尾超过保留期的需求文件，并清掉内存中的视图、索引和会话事实缓存。 */
+  private async expire(need: string, nowMs: number): Promise<void> {
+    try {
+      const removed = await this.store.remove(need, current => !!current.closedAt && nowMs - Date.parse(current.closedAt) > this.retentionMs);
+      if (!removed) return;
+      this.lastViews.delete(need);
+      for (const [workspaceId, value] of [...this.byWorkspace]) if (value === need) this.byWorkspace.delete(workspaceId);
+      this.ports.forgetNeed?.(need);
+      this.notify({ need, file: null, view: emptyTaskOverviewView({ workspaceId: '', status: 'error', message: '需求收尾已超过保留期，任务概览文件已删除', nowMs }) });
+      this.ports.log(`需求 ${need} 收尾已超过保留期，删除任务概览文件`);
+    } catch (error) {
+      if (!this.stopped) this.ports.log(`删除过期的任务概览文件失败（需求 ${need}）：${summarizeError(error)}`);
     }
   }
 
@@ -356,10 +436,12 @@ export class RegistryService {
     const need = await this.needOfWorkspace(workspaceId);
     if (!need) return { already: true };
     const at = this.iso();
+    // 按工作区和设备记录：接班或迁移到新工作区后，新工作区还能自动选中一次。
+    const key = explorerDefaultKey(workspaceId, deviceKey);
     const already = await this.store.mutate(need, current => {
       if (!current) return { file: null, result: true };
-      if (current.explorerDefaults[deviceKey]) return { file: null, result: true };
-      return { file: { ...current, explorerDefaults: { ...current.explorerDefaults, [deviceKey]: at } }, result: false };
+      if (current.explorerDefaults[key]) return { file: null, result: true };
+      return { file: { ...current, explorerDefaults: { ...current.explorerDefaults, [key]: at } }, result: false };
     });
     return { already };
   }
@@ -388,8 +470,14 @@ export class RegistryService {
 
   // -------------------------------------------------------------------------
 
-  async stop(): Promise<void> {
+  /** 同步停止：之后不再开始推导、推送和写入。插件停止时先调它，再等进行中的任务。 */
+  halt(): void {
     this.stopped = true;
+    this.watchers.clear();
+  }
+
+  async stop(): Promise<void> {
+    this.halt();
     this.watchers.clear();
     this.viewListeners.clear();
     await Promise.allSettled([...this.tasks]);

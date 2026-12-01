@@ -127,7 +127,14 @@ export const TASK_OVERVIEW_NEED_FILE_VERSION = 1;
 export const TicketKeySchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,47}$/, '工单键只能用小写字母、数字、点、下划线、短横线，最长 48 个字符');
 export type TicketKey = z.infer<typeof TicketKeySchema>;
 const AgentIdSchema = z.string().min(1).max(80);
-const UrlSchema = z.string().url().max(500);
+/** 登记的链接只接受 https，界面打开前也再检查一次（`isHttpsUrl`）。 */
+const UrlSchema = z.string().url().max(500).refine(value => isHttpsUrl(value), '链接只接受 https:// 开头的地址');
+
+/** 是否为 https 链接。界面只打开这类链接。 */
+export function isHttpsUrl(value: string | null | undefined): value is string {
+  // 不用 URL 对象：React Native 的 URL 实现不完整。
+  return typeof value === 'string' && /^https:\/\/[^\s/?#]+[^\s]*$/i.test(value.trim());
+}
 
 export const TASK_OVERVIEW_TOOL_NAMES = {
   register: 'task_overview_register',
@@ -365,7 +372,12 @@ export type TaskOverviewEvent = z.infer<typeof TaskOverviewEventSchema>;
 export const RecentOpSchema = z.object({ opId: z.string(), at: z.string(), revision: z.number().int().nonnegative(), result: z.string() });
 
 /** 已发出的告警（工单 5）：同一条件持续时不重复，条件消失后删除。键由告警模块自定。 */
-export const AlertRecordSchema = z.object({ firstAt: z.string(), notifiedAt: z.string() });
+export const AlertRecordSchema = z.object({
+  firstAt: z.string(),
+  notifiedAt: z.string(),
+  /** sent：确认已发出或已播放；unknown：回执未知（超时等），记为已尝试，不再自动重发，只留在人工待办里。缺省按 sent。 */
+  outcome: z.enum(['sent', 'unknown']).optional(),
+});
 
 export const TaskOverviewNeedFileSchema = z.object({
   version: z.literal(TASK_OVERVIEW_NEED_FILE_VERSION),
@@ -394,7 +406,10 @@ export const TaskOverviewNeedFileSchema = z.object({
   alerts: z.record(z.string(), AlertRecordSchema).default({}),
   recentOps: z.array(RecentOpSchema).default([]),
   events: z.array(TaskOverviewEventSchema).default([]),
-  /** 设备键 → 自动选中右侧栏「任务概览」的时间。设备键由客户端生成，见 `markExplorerDefault`。 */
+  /**
+   * `<工作区>:<设备键>` → 自动选中右侧栏「任务概览」的时间。设备键由客户端生成，见 `markExplorerDefault`。
+   * 按工作区记录，接班或迁移到新工作区后还能自动选中一次。
+   */
   explorerDefaults: z.record(z.string(), z.string()).default({}),
   /** 需求收尾的时间；14 天后删除文件。 */
   closedAt: z.string().nullable().default(null),
@@ -434,10 +449,19 @@ export const FailureStreakSchema = z.object({
 });
 export type FailureStreak = z.infer<typeof FailureStreakSchema>;
 
+/**
+ * 上下文未知的原因：`not-reported` 为已有用量记录但没有 token 数（Provider 不报告用量）；
+ * `no-data` 为还没有用量记录（本轮结束前暂时没有数据，例如守护进程重启后）。
+ */
+export const ContextUnknownReasonSchema = z.enum(['not-reported', 'no-data']);
+export type ContextUnknownReason = z.infer<typeof ContextUnknownReasonSchema>;
+
 export const SessionContextSchema = z.object({
   source: ContextSourceSchema,
   usedTokens: z.number().nonnegative().optional(),
   maxTokens: z.number().positive().optional(),
+  /** 只在 source 为 unknown 时有值；旧插件不提供。 */
+  unknownReason: ContextUnknownReasonSchema.optional(),
 });
 export type SessionContext = z.infer<typeof SessionContextSchema>;
 
@@ -458,7 +482,7 @@ export const TaskOverviewSessionFactsSchema = z.object({
   workspaceId: z.string().nullable(),
   /** Paseo 会话状态：initializing、idle、running、error、closed。 */
   status: z.string(),
-  /** 有前台轮次、后台任务在跑或状态为 running、initializing 时为 true。 */
+  /** 有前台轮次或状态为 running、initializing 时为 true。后台任务（例如等 CI）不算，不参与“卡住”判定。 */
   working: z.boolean(),
   archivedAt: z.string().nullable(),
   createdAt: z.string(),
@@ -577,7 +601,9 @@ export const ContextViewSchema = z.object({
   thresholdTokens: z.number().nullable(),
   /** ok：低于阈值；near：达到阈值；unknown：没有数字。 */
   level: z.enum(['ok', 'near', 'unknown']),
-  /** unknown 且运行超过 `unknownReviewMinutes` 时为 true。 */
+  /** unknown 时的原因，见 `ContextUnknownReasonSchema`；不知道原因时省略。 */
+  unknownReason: ContextUnknownReasonSchema.optional(),
+  /** unknown 且当前这一轮已运行超过 `unknownReviewMinutes` 时为 true。 */
   needsManualCheck: z.boolean(),
 });
 export type ContextView = z.infer<typeof ContextViewSchema>;

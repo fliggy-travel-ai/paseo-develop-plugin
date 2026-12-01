@@ -51,8 +51,26 @@ async function listNeedAgents(client: AgentsClient, need: string, ids: readonly 
   return [...byId.values()];
 }
 
+/** 工作区里是否有未归档、带 `role=main` 标签的会话。复用共享守护进程连接。 */
+async function hasMainSession(client: AgentsClient, workspaceId: string): Promise<boolean> {
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const result = await client.fetchAgents({ includeBackground: true, filter: { labels: { role: 'main' }, includeArchived: false }, page: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) } });
+    if (result.entries.some(entry => entry.agent.workspaceId === workspaceId && !entry.agent.archivedAt)) return true;
+    if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor || result.pageInfo.nextCursor === cursor) return false;
+    cursor = result.pageInfo.nextCursor;
+  }
+  return false;
+}
+
 function sessionInfo(agent: { id: string; workspaceId?: string | null; title?: string | null; labels?: Record<string, string>; archivedAt?: string | null } | null | undefined): SessionInfo | null {
   return agent ? { agentId: agent.id, workspaceId: agent.workspaceId ?? null, title: agent.title ?? null, labels: { ...(agent.labels ?? {}) }, archivedAt: agent.archivedAt ?? null } : null;
+}
+
+/** 等到 signal 中止；已中止时立即返回。 */
+export function untilAborted(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
 }
 
 /** 执行工具时用 `context.paseo` 重读调用方，工具上下文里的 `agent` 没有标签。 */
@@ -103,6 +121,7 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
       now: Date.now,
       selfHostId: async () => (await (await main.readyHosts()).selfHost()).id,
       readRoles: () => sessionRoles(services.home).read(),
+      hasMainSession: async workspaceId => hasMainSession((await services.daemon.ready()).client, workspaceId),
       workspaceTitle: async workspaceId => {
         const { client } = await services.daemon.ready();
         const result = await client.fetchWorkspaces({ includeBackground: true, filter: { idPrefix: workspaceId, includeBackground: true }, page: { limit: 20 } });
@@ -113,14 +132,18 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
       prs: () => prs.snapshot(),
       sendMessage: async (agentId, text) => { await (await services.daemon.ready()).client.sendAgentMessage(agentId, text, { activeTurnBehavior: 'steer' }); },
       log,
-    }, thresholdsOf(config));
+      forgetNeed: need => collector.forget(need),
+    }, thresholdsOf(config), { retentionDays: config.retentionDays });
 
     main.taskOverviewRegistry = service;
 
     // 界面与复盘 RPC
     server.handle(taskOverviewView, async ({ workspaceId }) => service.view(workspaceId));
+    // SDK 规定：处理函数返回的 Promise 结束时订阅关闭。所以推完第一份视图后一直等到 signal 中止
+    // （订阅方释放、断线或插件停止）再返回，之后的变化由 refreshWorkspace 推送。
     server.handle(taskOverviewWatch, async ({ workspaceId }, { push, signal }) => {
       await service.watch(workspaceId, view => push({ view }), signal);
+      await untilAborted(signal);
     });
     server.handle(taskOverviewEvents, async ({ need, since }) => service.events(need, since));
     server.handle(taskOverviewMarkExplorerDefault, async ({ workspaceId, deviceKey }) => service.markExplorerDefault(workspaceId, deviceKey));
@@ -203,7 +226,10 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
     runTick(async () => { await service.scan(); await prs.refresh(service.prUrls()); });
 
     return async () => {
+      // 先同步停掉服务和合并请求读取，后台推导在下一个检查点退出，再等进行中的任务。
       stopped = true;
+      service.halt();
+      prs.stop();
       clearInterval(activeTimer);
       clearInterval(idleTimer);
       clearInterval(prTimer);
