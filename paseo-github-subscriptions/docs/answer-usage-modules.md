@@ -29,6 +29,7 @@
 - **聊天中的额度不足卡片**：客户端在 `usage.claudeAccounts` 运行时同时为 `assistant_message`（`quota-resume`）、`error`（`quota-resume-error`）和 `notification`（`quota-resume-notification`）三种时间线条目注册转换器，匹配 5 小时/会话额度提示并渲染带倒计时与「额度恢复后自动继续」开关的卡片；不含额度提示的条目保持原样。插件重载瞬间若 `modules.status` 暂时失败会有限次重试。`claude-accounts.retry-status` 核对末尾条目类型、内容与时间戳（允许 5 秒内的实时流偏差），避免同一会话重复出现相同提示时出现多张卡片；后台尚未记录 `retryAt` 时按提示中的重置时间与时区（例如 `· resets 2:50am (America/New_York)`）换算倒计时。
 - **输入框上方的额度标签**：Paseo 把助手消息依次交给各插件改写，只采用第一个接手的结果，顺序按插件名排列。better-paseo 等插件先接手时，上面的卡片不显示。为此客户端另按会话注册 composer pill（`addComposerPill`，标签 ID `quota-resume`），数据来自服务端，不读消息原文：
   - 服务端在 Claude 会话一轮结束、识别到额度用尽时记录检测结果（`detections.json`，含检测时间和原文中的重置时间）。后台从额度来源确认重置时间后排上任务（`jobs.json`）。`claude-accounts.quota-waits` 列出所有在等额度的会话，`claude-accounts.quota-wait-status {agentId}` 返回单个会话；`quota-waits` 已加入 `scripts/rpc.ts` 的只读允许列表。
+  - 轮次失败时只用失败原因判断额度。轮次正常结束时，按收到的轮次开始时间排除旧条目，只读本轮最后一条助手消息、错误或通知。重载后未记录轮次开始时，只检查时间线最后一条这类消息，并跳过明确属于其他轮次的消息。启动扫描也只看最后一条这类消息。只有该消息是额度用尽提示时才查询额度。
   - 状态（`retryAt` 均已加 30 秒宽限）：
     - `waiting`：已排上继续任务，重置前；`retryAt` 为继续时间。
     - `estimated`：还没排上任务，只有消息原文中的重置时间，且时间未到；`retryAt` 为预计恢复时间，不能确认会继续。
