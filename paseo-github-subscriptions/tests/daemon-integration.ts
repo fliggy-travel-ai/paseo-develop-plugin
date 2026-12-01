@@ -150,6 +150,30 @@ try {
   assert.equal(outside.isError, true);
   record('工具调用：订阅、列出、他人无法取消、范围外仓库被拒绝', { subscriptionId: subscription.id });
 
+  // 任务概览会话事实：带 need 标签的会话被跟踪，待办、上下文和活动时间来自真实守护进程。
+  type SessionFactsReply = { hostId: string; missing: string[]; sessions: Array<{ agentId: string; todo: { items: Array<{ text: string; status: string; activeForm?: string }>; hasProgressState: boolean } | null; context: { source: string; usedTokens?: number; maxTokens?: number }; lastActivityAt: string | null; activitySource: string; lastReply: { text: string } | null }> };
+  const tracked = await workspace.agents.create({ config: { provider: 'notification-fixture/deterministic' }, title: '任务概览会话', labels: { need: '2643', role: 'module' } });
+  const sentAt = new Date().toISOString();
+  await connection.paseo.agents.ref(tracked.id).send('todo');
+  const facts = await waitFor(async () => {
+    const reply = await rpc<SessionFactsReply>('task-overview.session-facts', { agentIds: [tracked.id, 'missing-agent'] });
+    const item = reply.sessions[0];
+    return item?.todo?.items.length === 2 && item.context.source === 'provider' && item.lastReply ? { reply, item } : false;
+  }, '任务概览读到待办、上下文和最后回复');
+  assert.deepEqual(facts.reply.missing, ['missing-agent']);
+  assert.deepEqual(facts.item.todo!.items.map(item => `${item.text}:${item.status}`), ['读需求:completed', '写实现:in_progress']);
+  assert.equal(facts.item.todo!.items[1]!.activeForm, '正在写实现');
+  assert.equal(facts.item.todo!.hasProgressState, true);
+  assert.deepEqual(facts.item.context, { source: 'provider', usedTokens: 4321, maxTokens: 200000 });
+  assert.equal(facts.item.activitySource, 'timeline');
+  assert.ok(facts.item.lastActivityAt && facts.item.lastActivityAt >= sentAt.slice(0, 19), '最后活动时间来自本轮时间线');
+  assert.equal(facts.item.lastReply!.text, '验证事件已处理');
+  const byNeed = await rpc<SessionFactsReply>('task-overview.session-facts', { agentIds: [], need: '2643' });
+  assert.deepEqual(byNeed.sessions.map(item => item.agentId), [tracked.id]);
+  record('任务概览：带 need 标签的会话被跟踪，待办、上下文、活动时间和最后回复可经主机间 RPC 读取', {
+    todo: facts.item.todo!.items.length, context: facts.item.context.source, activitySource: facts.item.activitySource,
+  });
+
   const pollAfterSubscribe = await pollNow();
   assert.equal(pollAfterSubscribe.subscriptions.length, 1);
   addComment();

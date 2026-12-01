@@ -13,6 +13,7 @@ import type { SharedDaemon } from './daemon.ts';
 import type { ModuleHost } from './modules.ts';
 import type { EscalationRuntime } from '../modules/answer-escalation/runtime.ts';
 import type { QuietRuntime } from '../modules/answer-quiet-children/runtime.ts';
+import type { TaskOverviewSessionsService } from '../modules/task-overview-sessions/service.ts';
 
 const STALLED_CACHE_MS = STALLED_SCAN_INTERVAL_MS;
 
@@ -30,6 +31,8 @@ export class MainServices {
   presenceHosts: PresenceHosts | null = null;
   escalation: EscalationRuntime | null = null;
   quiet: QuietRuntime | null = null;
+  /** 任务概览的本机会话事实（模块 taskOverview.sessions）；模块未运行时为 null。 */
+  taskOverviewSessions: TaskOverviewSessionsService | null = null;
   ownerOnlyKeywords: readonly string[] = DEFAULT_LOCAL_CONFIRM_KEYWORDS;
   stalledPaused = false;
   private stalled: StalledRuntime | null = null;

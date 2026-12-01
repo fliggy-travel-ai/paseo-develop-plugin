@@ -150,5 +150,8 @@
   },
   "cloudSession": {
     "offlineMinutes": 120
+  },
+  "taskOverviewSessions": {
+    "maxSubscriptions": 60
   }
 }

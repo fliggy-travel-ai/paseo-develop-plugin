@@ -482,8 +482,15 @@ export const TaskOverviewSessionFactsSchema = z.object({
 });
 export type TaskOverviewSessionFacts = z.infer<typeof TaskOverviewSessionFactsSchema>;
 
-/** 主机间 RPC：读对方主机上会话的事实。 */
-export const SessionFactsInputSchema = z.object({ agentIds: z.array(z.string().min(1)).max(200) });
+/**
+ * 主机间 RPC：读对方主机上会话的事实。`agentIds` 中对方找不到的编号放进 `missing`；
+ * 给出 `need` 时，再加上对方主机上带这个 `need`（或 `issue`）标签的未归档会话，用来找未关联任务的子会话。
+ */
+export const SessionFactsInputSchema = z.object({
+  agentIds: z.array(z.string().min(1)).max(200),
+  need: z.string().regex(/^\d{1,9}$/).optional(),
+});
+export type SessionFactsInput = z.infer<typeof SessionFactsInputSchema>;
 export const SessionFactsOutputSchema = z.object({
   hostId: z.string(),
   collectedAt: z.string(),
