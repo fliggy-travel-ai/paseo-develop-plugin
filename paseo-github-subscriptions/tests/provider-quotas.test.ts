@@ -560,6 +560,21 @@ test('magpie 账户发现：跳过已停用 Provider、支持派生 Provider 与
     home,
   );
   assert.deepEqual(sessionNonLocal, []);
+
+  // ~/.codex/config.toml 使用 Magpie /backend-api/codex 网关路径时，同样规范化到 /v1/magpie/quotas。
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  writeFileSync(
+    join(home, '.codex', 'config.toml'),
+    'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"\n',
+  );
+  const codexDiscovered = discoverMagpieAccounts({ kind: 'global' }, { claude: { enabled: false }, codex: {} }, home);
+  assert.deepEqual(codexDiscovered.map(a => a.key), ['codex']);
+  assert.deepEqual(codexDiscovered[0]?.input, {
+    providerId: 'codex',
+    label: 'codex',
+    kind: 'codex',
+    quotaUrl: 'http://127.0.0.1:3425/v1/magpie/quotas',
+  });
 });
 
 test('magpie 额度查询：汇总多 Key 余额池、单 Key、归零、窗口型、无匹配及错误场景', async () => {
@@ -658,7 +673,7 @@ test('magpie 额度查询：汇总多 Key 余额池、单 Key、归零、窗口�
     { id: 'account_1', label: 'single@example.com', remaining: 0, unit: 'usd', tone: 'danger' },
   ]);
 
-  // 3. 窗口型上游（如 codex）：解析窗口并跳过 total 汇总窗
+  // 3. 窗口型上游（如 codex）：单账号取剩余最低窗口为 summary，跳过 total 与 text: true 行，并规范化 resetsAt
   const codexReport = await fetchMagpieUsage(
     { ...baseInput, providerId: 'codex-magpie', kind: 'codex' },
     {
@@ -671,7 +686,9 @@ test('magpie 额度查询：汇总多 Key 余额池、单 Key、归零、窗口�
             user: 'codex@example.com',
             windows: [
               { name: 'total', remaining: 50 },
-              { name: '7 days', remaining: 85 },
+              { name: '5 hours', used: 20, remaining: 80, resetsAt: '2026-12-08T10:00:00-08:00' },
+              { name: '7 days', used: 65, remaining: 35, resetsAt: '2026-12-08T20:50:02-08:00' },
+              { name: 'Image generation', used: 0, remaining: 100, text: true, display: 'Unknown' },
             ],
           },
         ],
@@ -680,8 +697,50 @@ test('magpie 额度查询：汇总多 Key 余额池、单 Key、归零、窗口�
   );
   assert.equal(codexReport.status, 'available');
   assert.equal(codexReport.planLabel, '1 个上游账号');
-  assert.equal(codexReport.windows.length, 1);
-  assert.equal(codexReport.windows[0]?.remainingPct, 85);
+  assert.equal(codexReport.windows.length, 2);
+  assert.equal(codexReport.windows[0]?.summary, false);
+  assert.equal(codexReport.windows[0]?.resetsAt, '2026-12-08T18:00:00.000Z');
+  assert.equal(codexReport.windows[1]?.remainingPct, 35);
+  assert.equal(codexReport.windows[1]?.summary, true);
+  assert.equal(codexReport.windows[1]?.resetsAt, '2026-12-09T04:50:02.000Z');
+
+  // 3b. 多账号窗口池（matched.length > 1）：跳过 text 行，取剩余最高窗口作为 summary
+  const codexPoolReport = await fetchMagpieUsage(
+    { ...baseInput, providerId: 'codex', kind: 'codex' },
+    {
+      fetchImpl: (async () => new Response(JSON.stringify({
+        data: [
+          {
+            provider: 'codex',
+            name: 'Codex',
+            kind: 'subscription',
+            user: 'pool-1@example.com',
+            windows: [
+              { name: '5 hours', used: 99, remaining: 1, resetsAt: '2026-12-02T01:50:05-08:00' },
+              { name: 'Image generation', used: 0, remaining: 100, text: true },
+            ],
+          },
+          {
+            provider: 'codex',
+            name: 'Codex',
+            kind: 'subscription',
+            user: 'pool-2@example.com',
+            windows: [
+              { name: '7 days', used: 0, remaining: 100, resetsAt: '2026-12-08T20:50:02-08:00' },
+              { name: 'Image generation', used: 0, remaining: 100, text: true },
+            ],
+          },
+        ],
+      }), { status: 200 })) as unknown as typeof fetch,
+    },
+  );
+  assert.equal(codexPoolReport.status, 'available');
+  assert.equal(codexPoolReport.planLabel, '2 个上游账号');
+  assert.equal(codexPoolReport.windows.length, 2);
+  assert.equal(codexPoolReport.windows[0]?.summary, false);
+  assert.equal(codexPoolReport.windows[1]?.summary, true);
+  assert.equal(codexPoolReport.windows[1]?.remainingPct, 100);
+  assert.equal(codexPoolReport.windows[1]?.resetsAt, '2026-12-09T04:50:02.000Z');
 
   // 4. 无匹配上游行 -> unavailable(no_quota)
   const emptyReport = await fetchMagpieUsage(baseInput, {
