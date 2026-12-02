@@ -1,6 +1,6 @@
-# dsh-superagent-prototype
+# paseo-develop-plugin
 
-这个仓库现在只保留正在使用的 Paseo 插件。
+本仓库维护 Paseo「开发自动化」插件与云端会话转发程序。
 
 开发、部署和评审约定见 [AGENTS.md](AGENTS.md)。
 
@@ -14,6 +14,6 @@
 
 ```sh
 cd paseo-github-subscriptions
-npm ci
-npm test
+npm ci --ignore-scripts
+npm run check
 ```

@@ -5,33 +5,11 @@ description: 修改「开发自动化」Paseo 插件时使用：改已有功能�
 
 # 修改开发自动化插件
 
-先读仓库根目录的 `AGENTS.md`，其中的插件约束是本技能每一步的评审标准。以下命令都在 `paseo-github-subscriptions/` 中运行。
+先读仓库根目录的 `AGENTS.md`，并按本技能的[插件约束](#插件约束)评审改动。以下命令都在 `paseo-github-subscriptions/` 中运行。
 
 ## 1. 定位
 
-用下表从功能找到模块目录，再读四处：模块的 `index.ts`、`shared/` 中的契约文件、`tests/` 中同名或同前缀的测试、文档中描述该功能的段落。完成标准：能说出改动涉及的模块 ID、RPC 方法、状态文件和 `machine.json` 区块。
-
-| 功能 | 模块 ID | 目录（`server/modules/`） | 文档 |
-|---|---|---|---|
-| GitHub 订阅与事件送达 | `github` | `github/`，另有 `server/github/`、`server/delivery.ts` | README「事件与送达」 |
-| 问答模式、在场判定、语音 | `answer.presence` | `answer-presence/`，另有 `server/presence.ts`、`server/speech.ts` | OVERVIEW「在线与离线问答」 |
-| 浏览器扩展、网页提问与额度 | `answer.browser` | `answer-browser/`，另有 `server/browser-*.ts`、`browser-extension/` | `browser-extension/README.md` |
-| 升级通知 | `answer.escalation` | `answer-escalation/` | `docs/answer-usage-modules.md` |
-| 子会话免提醒与事件转发 | `answer.quietChildren` | `answer-quiet-children/` | `docs/answer-usage-modules.md` |
-| 人工待办 | `todo` | `todo/`，另有 `server/todo.ts` | OVERVIEW「人工待办与停滞会话」 |
-| 停滞主会话 | `todo.stalled` | `todo-stalled/`，另有 `server/stalled.ts` | 同上 |
-| Claude 账号额度与自动继续 | `usage.claudeAccounts` | `usage-claude-accounts/` | `docs/answer-usage-modules.md` |
-| 其他 Provider 额度 | `usage.providerQuotas` | `usage-provider-quotas/` | OVERVIEW「其他 Provider 额度来源」 |
-| 新建会话额度检查 | `providers.quotaGate` | `providers-quota-gate/` | README「兼容与安装」 |
-| Provider 额度查询工具 | `providers.quotaTool` | `providers-quota-tool/` | README「兼容与安装」、OVERVIEW「新建会话额度拦截与跨主机查询」 |
-| 工具权限自动批准 | `providers.toolPermissions` | `providers-tool-permissions/` | README「兼容与安装」 |
-| 新建会话默认设置 | `providers.defaults` | `providers-defaults/` | `config/machine.example.json` |
-| 云端会话 Provider | `providers.cloudSession`、`providers.cloudGateway` | `providers-cloud-session/`、`providers-cloud-gateway/`，另有 `server/cloud-session/` | README「云端会话 Provider」，`../paseo-cloud-session/` |
-| Antigravity 多账号 | `providers.antigravity` | `providers-antigravity/` | OVERVIEW「Antigravity 多账号 Provider」 |
-| 主会话收尾 | `dispatch.finalize` | `dispatch-finalize/` | OVERVIEW「主会话收尾与容量」 |
-| 容量与换号迁移 | `capacity.mainSessions` | `capacity/` | 同上 |
-| 心跳 | `heartbeats` | `heartbeats/`，另有 `client/heartbeats/` | OVERVIEW「代理定时心跳」 |
-| 定时任务工作区 | `schedules.workspaces` | `schedule-workspaces/` | `scripts/check-schedule-workspaces.ts` |
+从[功能地图](../../../docs/feature-map.md)找到模块。读模块的 `index.ts`、`shared/` 中的契约、关联测试和文档。确认模块 ID、RPC 方法、状态文件和 `machine.json` 区块。
 
 主会话与子会话的判定在 `server/core/session-roles.ts`，停滞会话、免提醒、升级通知和事件转发共用它。改判定规则会同时改变这四个功能。
 
@@ -43,7 +21,7 @@ description: 修改「开发自动化」Paseo 插件时使用：改已有功能�
 - **新机器配置区块**：在模块定义的 `config: { section, spec: { schema, fallback } }` 中声明，同时写进 `config/machine.example.json`。`tests/machine-example.test.ts` 检查样例能通过校验。
 - **改界面**：组件放 `client/`，通过 `client/store.ts` 的共用 store 读快照。只用 React Native 原语。
 
-改动涉及「替用户做决定的规则」或仓库外消费方用到的接口时，先停下来，在需求 Issue 中写明改动和影响，等用户决定后再继续。
+改动涉及「替用户做决定的规则」或仓库外消费方用到的接口时，先停下来，在本仓库 Issue 中写明改动和影响，等用户决定后再继续。
 
 子会话报告与需求原文理解不一致的行为差异时，主会话确认前先对照需求单写的要解决的场景，再判断这个差异会不会让该场景失效。例如需求 2653 要解决的场景是装了 better-paseo 的主机：聊天中没有额度卡片，额度标签是唯一能补开自动继续的入口，所以“额度已恢复后隐藏标签”的差异不能确认。
 
@@ -56,7 +34,11 @@ description: 修改「开发自动化」Paseo 插件时使用：改已有功能�
 
 ## 4. 文档
 
-按 `AGENTS.md` 的文档规则，在同一 PR 中更新 `OVERVIEW.md`、`README.md` 或 `docs/` 的对应段落。删除被改动取代的旧描述。
+- 行为改动在同一 PR 中更新文档：用户看到的行为写进 `OVERVIEW.md`，开发与运维事实写进 `README.md`，单个模块的详细规则写进 `docs/`。
+- 改功能、模块或验收入口时，在同一 PR 更新[功能地图](../../../docs/feature-map.md)。
+- 文档写当前行为，不写版本流水账。删除已失效的内容，不追加“本版改为”之类的段落。
+- `plans/` 保存方案与确认记录，落地后不改写；结论变化时新增一份记录并在旧记录开头注明被哪份取代。
+- 文档和代码注释用中文，按 ASD-STE100 简明风格书写。
 
 ## 5. 检查
 
@@ -67,7 +49,27 @@ description: 修改「开发自动化」Paseo 插件时使用：改已有功能�
 - 改了复制的外部源码或升级了 Paseo：`npm run vendor:check` 通过。
 - `git diff` 中没有 `shared/instance.ts` 的角色改动，没有 `validation/**/out/`、`node_modules/` 等生成文件。
 
-之后按 `AGENTS.md` 的交付步骤提 PR、合并、部署，并按 [插件验证技能](../plugin-verification/SKILL.md) 在 Mac mini 和 MacBook 完成真机功能验收；单测与构建通过不等于线上功能正常。
+## 6. 提交与交付
+
+1. 从最新 `main` 建分支。一个需求一个 PR。以本仓库 Issue 关联方案、提交和 PR。
+2. 用中文写 PR 标题和描述。列出改动、测试命令和结果、部署主机、重载和 `machine.json` 影响，以及要做的真机验收项。
+3. CI 的 `check` 通过后才能合并。按[部署技能](../plugin-deployment/SKILL.md)从 `main` 部署已合并的提交，并按[验证技能](../plugin-verification/SKILL.md)在 Mac mini 和 MacBook 验收受影响功能。把结果写回本仓库 Issue。
+4. 安装目录只接收从提交导出的文件。紧急修复也先提交。
+
+## 插件约束
+
+以下约束由检查脚本或运行事故得出。违反时检查不一定报错，评审时逐条核对。
+
+- **Paseo 上游与双向假设核对**：只用公开插件接口 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol`，不修改 Paseo 本体。三个包固定为同一精确版本；`paseo-plugin.json` 的 `requirements.paseo` 写最低可用版本。Paseo 升级按 [Paseo 升级](#paseo-升级) 处理，既查新增防重名，也查上游移除或改名内置能力导致的静默漏采。
+- **真机功能验证**：单测、`npm run check:paseo`、插件状态 `running` 和单条只读快照无报错，都不能代替真机端到端功能验证。每次改动或升级部署后，必须按 [插件验证技能](../plugin-verification/SKILL.md) 在 Mac mini 和 MacBook 分别核对受影响功能的真实业务输出；未完成真机验收或发现异常时，禁止宣称完成。
+- **打包边界**：源码只放在 `client/`、`server/`、`shared/` 和两个入口文件。`shared/` 不依赖 Node 内置模块、`server/`、`client/` 和只给单侧用的 SDK。Paseo 用 `eval` 执行服务端包，打包源码中没有 `import.meta`、`__dirname`、`__filename`。`npm run boundaries` 静态检查这些规则；`npm run check:paseo` 做真实加载。
+- **模块**：新功能写成模块，不改 `server/core/plugin.ts` 的组装顺序来实现功能。模块用 `context.services.daemon.ready()` 取共享连接，不另开本机连接。`register` 返回的清理函数停止计时器、订阅和子进程，并等已开始的写盘和通知处理结束；停止后不再写状态目录。连接守护进程的等待不能拖住插件停止。一个模块失败只停这个模块。
+- **机器配置**：主机之间不同的值放在 `machine.json` 的模块区块中，用 zod 校验并给出默认值，同时更新 `config/machine.example.json`。默认值等于改动前的行为。新模块默认关闭，用户决定默认启用时才设为 `defaultEnabled: true`。区块不合法时只停用依赖它的模块。
+- **两个实例**：仓库中的 `shared/instance.ts` 保持 `null`，部署脚本写入实际角色。注册 Provider 的模块用 `instance.hostsProviders` 判断，注册界面和其他功能的模块用主实例判断。
+- **状态文件**：放在 `$PASEO_HOME/github-subscriptions` 下，目录 0700、文件 0600，用原子替换写入。文件损坏时报错并保留原内容。读不到配置、置顶状态或状态文件时，报出原因并停止有副作用的动作，不按默认值继续。迁移旧插件状态只复制，不删除原文件。
+- **替用户做决定的规则**：代答、自动批准权限和自动继续，对验收、登录与安全验证、资金操作，以及数据、文件、工作树、账号、环境的清理、释放、归档和丢弃改动，一律保留人工处理。浏览器扩展只点“Allow once”。结果未知时不自动重发，也不记为成功。放宽其中任何一条前先请用户决定。
+- **隐私**：源码、测试、文档和提交的验收材料中不写邮箱、真实账号、主机地址、个人路径和令牌。测试数据所在行写 `scan-allow`。日志不记录令牌和命令内容。
+- **客户端**：只用 React Native 原语，TypeScript 不引入 DOM 库。界面文案用中文。
 
 ## Paseo 升级
 

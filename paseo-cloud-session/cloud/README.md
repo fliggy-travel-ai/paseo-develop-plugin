@@ -22,7 +22,9 @@ SessionStart 钩子注册 agent，将 agent、server 和工作区编号写入 Cl
 
 MCP 请求按顺序处理，长时间工具调用会挡住其他请求。启动时工具列表获取失败后，恢复连接会发送 `notifications/tools/list_changed`；Claude Code 是否响应此通知尚需真机验收，若不响应，本会话的工具列表可能仍为空。收件提示原样打印，多个 `<paseo-system>` 段由 Claude 自己阅读。
 
-已知限制：由 `isMeta` 用户消息开启的轮次（例如其他会话发来的消息）不会在面板上开始一轮。
+由 `isMeta` 用户消息开启的轮次（例如其他会话发来的消息）不会在面板上开始一轮。云端离线时，面板的停止按钮无法停止 Paseo 开启的轮次。
+
+真机验收需验证云端会话注册、面板消息唤醒、网页提问及权限请求。网页提问已由 `answerWebRequest` 交给配对扩展。用测试会话在 Paseo 作答，确认扩展只操作对应的 claude.ai 页面，云端收到选项且 Paseo 撤下请求。验收见[插件功能地图](../../docs/feature-map.md#providerscloudsession--云端会话)。
 
 PermissionRequest 的 tool use id 优先从钩子输入取；缺失时在记录中找“同名、还没有结果”的 `tool_use`：输入相同的取最后一条；钩子输入可能带记录里没有的默认值（如 `multiSelect`、`replace_all`），对不上时若同名且无结果的只有一条就用它（先等 1 秒给新调用写入）；最多等 3 秒，仍不能唯一确定就不通知。通知前在会话临时目录 `requests/` 下以 id 的哈希作标记（内容是 id），工具结果在转发进程内缓存至对应标记出现并完成关闭；转发进程重启后从记录开头回放已有的工具结果。无法取得 id 或 Mac 不可达时不会阻塞 claude.ai，但相应 Paseo 请求可能不会显示。MCP 本地初始化时若尚未拿到工作区编号，说明会提示使用 `PASEO_WORKSPACE_ID`。
 
