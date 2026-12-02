@@ -1,5 +1,6 @@
 import type { Notice } from '../../notify/engine.ts';
-import { webhookPayload, type WebhookCredentials } from './webhook.ts';
+import { credentialFingerprint, webhookPayload, type WebhookCredentials } from './webhook.ts';
+import { AgentChannelError, type AgentDelivery } from './agent-channel.ts';
 import { CLOSED_REASON_TEXT, errorSessionsOf, requestsOf, type EscalationRecord } from './records.ts';
 
 export interface DeliverDeps {
@@ -9,9 +10,11 @@ export interface DeliverDeps {
   credentials(): Promise<WebhookCredentials>;
   post(notice: Notice, credentials: WebhookCredentials): Promise<{ httpStatus: number }>;
   records: { upsert(record: EscalationRecord): void; closedReason(id: string): EscalationRecord['closedReason'] | null };
-  /** POST 的结果，供连续失败告警计数。读不到凭据不算投递失败。 */
-  onDelivered?(credentials: WebhookCredentials): void;
-  onFailed?(credentials: WebhookCredentials, error: unknown): void;
+  /** 设置后不发 webhook，改发幕僚长会话（machine.json 的 escalation.channel = paseo-agent）。 */
+  agentChannel?(notice: Notice): Promise<AgentDelivery>;
+  /** 投递结果，供连续失败告警计数。fingerprint 区分投递目标。读不到 webhook 凭据不算投递失败。 */
+  onDelivered?(): void;
+  onFailed?(fingerprint: string, error: unknown): void;
   now?(): number;
   log?(line: string): void;
 }
@@ -33,7 +36,8 @@ export function noticeRecord(notice: Notice, delivery: 'shadow' | 'live', status
 }
 
 /**
- * 升级通知的投递：先预筛，再 POST 到 webhook。影子模式已删除。
+ * 升级通知的投递：先预筛，再 POST 到 webhook，或发给幕僚长会话。影子模式已删除。
+ * 幕僚长会话通道发送报错时结果未知：不重发，审计记 delivery-unknown。
  * 抛出带 `suppressed` 的错误表示“只记录，不重试”；其他错误由引擎退避重试。
  * 升级记录已结束（会话归档、提问已不再等待）时，待投递的重试丢弃，审计记 outbox-closed。
  */
@@ -53,17 +57,33 @@ export function createSender(deps: DeliverDeps): (notice: Notice) => Promise<voi
       await deps.audit({ phase: 'prefilter-suppressed', mode, notice });
       return;
     }
+    if (deps.agentChannel) {
+      let delivery: AgentDelivery;
+      try { delivery = await deps.agentChannel(notice); }
+      catch (error) {
+        if ((error as { suppressed?: boolean })?.suppressed) throw error;
+        deps.onFailed?.('paseo-agent', error);
+        deps.records.upsert(noticeRecord(notice, 'live', 'failed', now));
+        if (error instanceof AgentChannelError && error.unknown)
+          throw Object.assign(Error(error.message), { suppressed: true, phase: 'delivery-unknown', reason: error.agentFailure });
+        throw error;
+      }
+      deps.onDelivered?.();
+      await deps.audit({ phase: 'delivered', mode: 'live', channel: 'paseo-agent', targetAgentId: delivery.agentId, targetServerId: delivery.serverId, notice });
+      deps.records.upsert(noticeRecord(notice, 'live', 'delivered', now));
+      return;
+    }
     let httpStatus: number | undefined;
     let credentials: WebhookCredentials | undefined;
     try {
       credentials = await deps.credentials();
       httpStatus = (await deps.post(notice, credentials)).httpStatus;
     } catch (error) {
-      if (credentials) deps.onFailed?.(credentials, error);
+      if (credentials) deps.onFailed?.(credentialFingerprint(credentials).fingerprint, error);
       deps.records.upsert(noticeRecord(notice, 'live', 'failed', now));
       throw error;
     }
-    deps.onDelivered?.(credentials);
+    deps.onDelivered?.();
     await deps.audit({ httpStatus, phase: 'delivered', mode: 'live', channel: 'grok-webhook', notice });
     deps.records.upsert(noticeRecord(notice, 'live', 'delivered', now));
   };

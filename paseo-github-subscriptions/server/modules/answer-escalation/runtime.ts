@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createPaseoApi } from '@getpaseo/client';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { parseQuotaResetAt, QUOTA_LIMIT_TEXT } from '../../../shared/claude-accounts.ts';
 import type { EscalationSnapshot } from '../../../shared/escalation.ts';
@@ -20,6 +21,8 @@ import { loadState, saveState } from '../../notify/store.ts';
 import { DEFAULT_LOCAL_CONFIRM_KEYWORDS } from '../../questions.ts';
 import type { RuntimeSettings, EscalationSection } from './config.ts';
 import { createSender } from './deliver.ts';
+import { createAgentChannel, type AgentChannelHost, type TargetAgent, type TargetWorkspace } from './agent-channel.ts';
+import { connectRegisteredHost } from '../../notify/peer.ts';
 import { DeliveryHealth, deliveryFailureOf } from './delivery-health.ts';
 import { prefilter } from './prefilter.ts';
 import { QuotaAlerts, isQuotaError, postQuotaAlert, quotaWebhookConfigPath, quotaWebhookCredentials, quotaWebhookFileDir } from './quota.ts';
@@ -189,9 +192,21 @@ export class EscalationRuntime {
       credentials: () => this.credentials(),
       post: (notice, credentials) => postNotice(notice, credentials, this.lifetime.signal),
       records: this.records,
+      ...(section.channel === 'paseo-agent' ? {
+        agentChannel: createAgentChannel({
+          target: section.target,
+          open: async serverId => {
+            const local = client.getLastServerInfoMessage?.()?.serverId ?? null;
+            if (!serverId || serverId === local) return channelHost(paseo, this.lifetime.signal);
+            const peer = await connectRegisteredHost(client, serverId);
+            return channelHost(createPaseoApi(peer), this.lifetime.signal, () => peer.close());
+          },
+          needOf: id => { const labels = engine.state.agents?.[id]?.labels; return labels?.need || labels?.issue || null; },
+        }),
+      } : {}),
       onDelivered: () => this.deliveryHealth.clear(),
       // 插件停止打断的请求不算投递失败。
-      onFailed: (credentials, error) => { if (!this.lifetime.signal.aborted) this.deliveryHealth.failed(credentialFingerprint(credentials).fingerprint, deliveryFailureOf(error)); },
+      onFailed: (fingerprint, error) => { if (!this.lifetime.signal.aborted) this.deliveryHealth.failed(fingerprint, deliveryFailureOf(error)); },
       log: line => console.log(line),
     });
     const send = async (notice: Notice) => {
@@ -625,4 +640,32 @@ export class EscalationRuntime {
       recentClosures: this.records.closures().map(item => ({ id: item.id, agentId: item.agentId, sessionTitle: item.sessionTitle, summary: item.summary, at: item.closedAt!, reason: CLOSED_REASON_TEXT[item.closedReason!] ?? '来源已不再等待' })),
     };
   }
+}
+
+type ChannelApi = Awaited<ReturnType<SharedDaemon['ready']>>['paseo'];
+const PAGE_LIMIT = 100;
+
+/** 分页读完列表；游标不前进时报错，不按不完整的列表判断。 */
+async function readAll<Entry>(fetch: (cursor: string | undefined) => Promise<{ entries: Entry[]; pageInfo: { hasMore?: boolean; nextCursor?: string | null } }>): Promise<Entry[]> {
+  const all: Entry[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await fetch(cursor);
+    all.push(...page.entries);
+    if (!page.pageInfo.hasMore) return all;
+    if (!page.pageInfo.nextCursor || page.pageInfo.nextCursor === cursor) throw Error('列表不完整');
+    cursor = page.pageInfo.nextCursor;
+  }
+}
+
+/** 幕僚长会话通道在一台主机上的读写：本机用共享连接，另一台主机经已登记主机通道。 */
+function channelHost(api: ChannelApi, signal: AbortSignal, close?: () => Promise<void>): AgentChannelHost {
+  return {
+    workspaces: () => readAll(cursor => api.workspaces.list({ includeBackground: true, page: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) } }) as never)
+      .then(entries => (entries as Array<TargetWorkspace & { labels?: string[] }>).map(w => ({ id: w.id, labels: w.labels ?? [], archivedAt: w.archivedAt ?? null }))),
+    agents: labels => readAll(cursor => api.agents.list({ filter: { labels }, includeBackground: true, page: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) }, signal }) as never)
+      .then(entries => (entries as Array<{ agent: TargetAgent }>).map(({ agent }) => ({ id: agent.id, workspaceId: agent.workspaceId ?? null, labels: agent.labels ?? {}, archivedAt: agent.archivedAt ?? null, updatedAt: agent.updatedAt ?? null, title: agent.title ?? null }))),
+    send: (agentId, text, messageId) => api.agents.ref(agentId).send(text, { activeTurnBehavior: 'queue', messageId }),
+    ...(close ? { close } : {}),
+  };
 }

@@ -80,7 +80,7 @@ async function runtimeFixture() {
   const runtime = new EscalationRuntime({
     directory: dir,
     machineName: 'test',
-    section: { timezone: 'Asia/Singapore', immediate: settings.immediate, delayMinutes: 0, newObjects: false, quotaAlerts: { enabled: false } },
+    section: { timezone: 'Asia/Singapore', immediate: settings.immediate, delayMinutes: 0, newObjects: false, quotaAlerts: { enabled: false }, channel: 'webhook', target: { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' } } },
     settings: { read: () => settings, update: (patch: Partial<typeof settings>) => Object.assign(settings, patch), error: () => null } as never,
     server: { addHook: () => () => {} } as never,
     daemon: { ready: async () => ({ paseo, client: {} }) } as never,

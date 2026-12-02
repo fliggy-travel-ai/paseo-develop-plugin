@@ -93,8 +93,17 @@
 - **时段规则**：`timezone`（默认 `Asia/Singapore`）、`immediate`（立即时段，默认每天 01:00–09:30、工作日 12:00–14:00，左闭右开）、`delayMinutes`（时段外等待的分钟数）。时段外的问题等满 `delayMinutes` 后升级，进入立即时段马上升级。**默认 `delayMinutes` 是 0（全天立即），与旧插件的实际行为一致**——旧插件文档写“其他时段等 30 分钟”，但代码里这条规则没有接入。要启用文档里的规则，把它设为 30。
 - **只有实际发送**：影子模式已删除。`machine.json` 的 `escalation.delivery` 或页面旧设置（`escalation/settings.json`）写着 `shadow` 时照常读取，按实际发送处理，日志提示可以删掉这一项。去重记录只用 `state.json`；旧的 `state-shadow.json` 不读不写，文件保留不动。
 - **旧插件保护**：旧插件 `event-notifications` 仍启用时本模块不启动、不发送（避免同一事件发两次），编辑面板显示“旧插件仍启用，先停用”。停用旧插件后重载本插件才开始发送。
+- **投递通道**：`machine.json` 的 `escalation.channel` 选 `webhook`（默认）或 `paseo-agent`（发给幕僚长会话）。
+- **幕僚长会话通道**（`paseo-agent`）：
+  - 找目标：在目标主机上取带工作区标签 `escalation.target.workspaceLabel`（默认“幕僚长”）、未归档的工作区中，标签包含 `escalation.target.agentLabels`（默认 `role=coordinator`）全部键值的未归档会话；有多个时取最近活动（`updatedAt` 最新）的一个。每次投递时现查，幕僚长接班换会话后自动跟上。
+  - 目标主机：`escalation.target.serverId` 不写表示本机；写另一台主机的 serverId 时，经已登记主机通道发送（与子会话事件转发相同的通道）。两台主机都发给 Mac mini 上的幕僚长时，只在 MacBook 上写 Mac mini 的 serverId。
+  - 发送：排队送达（`activeTurnBehavior: queue`），幕僚长正在运行时等这一轮结束；`messageId` 是通知编号。消息第一行是中文摘要（事件类型、来源会话名、需求号、主机、问题正文；合并通知逐条列出），之后是与 webhook 相同的结构化负载（JSON）。合并窗口、时段规则、预筛、去重不变。
+  - 不发给自己：事件来自幕僚长会话自己时只记录；合并通知去掉幕僚长自己的成员。非主会话的事件沿用现有规则只记录。
+  - 失败：找不到目标会话、连不上目标主机或读不到列表时，已知没有发送，引擎按原规则退避重试。发送本身报错时结果未知（可能已经送达）：不重发，事件移出队列，`events.jsonl` 写 `delivery-unknown`。两种情况都计入连续失败告警。
+  - 送达时 `events.jsonl` 的 `delivered` 记 `channel: paseo-agent`、`targetAgentId`、`targetServerId`。
+  - 编辑面板仍显示 webhook 设置，“发测试通知”只发 webhook。
 - **webhook**：地址和鉴权头只从环境变量或 macOS Keychain 读取，服务名写在 `machine.json` 的 `escalation.webhook`（`urlEnv`/`authEnv`，或 `urlService`/`authService`/`account`）。仓库里没有地址、凭据和服务名。旧插件的服务名写在旧源码 `server/webhook.ts` 里，迁移时抄到 `machine.json`。额度报警 webhook 的凭据：环境变量 `QUOTA_WEBHOOK_URL`/`QUOTA_WEBHOOK_KEY`、`~/.config/dsh/quota-webhook.json`，或 `quotaAlerts.fileDirectory`（目录里 `url` 和 `key` 两个文件）。
-- **投递失败告警**：同一 webhook（按地址和鉴权头的指纹区分）连续 3 次投递失败后，`escalation.snapshot` 的 `error` 写出原因，控制台显示“升级通知异常”提示条，模块状态仍是运行中。HTTP 401 或 403 时写“Webhook 鉴权被拒绝（HTTP 401），已连续 N 次投递失败，请在升级通知中更换鉴权信息”；其他状态码或没有响应时写“Webhook 已连续 N 次投递失败（最近一次：HTTP 500 或网络错误）”。N 随后续失败增加。第一次达到 3 次时写一行插件日志，之后不再每次写；日志和提示不含地址、鉴权头和事件内容。下一次投递成功、测试通知发送成功或在面板中更换 webhook 后，告警自动消失。升级通知开关关闭时快照不显示告警；在面板中关闭升级通知时清除告警，重新打开后从 0 开始计数。只计 POST 的结果：读不到凭据由面板的 webhook 状态显示，不计数；插件停止打断的请求也不计数。计数只在内存中，重载后从 0 开始：重载时引擎丢弃启动前的积压，问题还在时新事件很快再次达到 3 次。
+- **投递失败告警**：同一投递目标（webhook 按地址和鉴权头的指纹区分，幕僚长会话通道按通道区分）连续 3 次投递失败后，`escalation.snapshot` 的 `error` 写出原因，控制台显示“升级通知异常”提示条，模块状态仍是运行中。HTTP 401 或 403 时写“Webhook 鉴权被拒绝（HTTP 401），已连续 N 次投递失败，请在升级通知中更换鉴权信息”；其他状态码或没有响应时写“Webhook 已连续 N 次投递失败（最近一次：HTTP 500 或网络错误）”。幕僚长会话通道写“升级通知已连续 N 次投递失败（最近一次：找不到幕僚长会话或发给幕僚长会话失败）”。N 随后续失败增加。第一次达到 3 次时写一行插件日志，之后不再每次写；日志和提示不含地址、鉴权头和事件内容。下一次投递成功、测试通知发送成功或在面板中更换 webhook 后，告警自动消失。升级通知开关关闭时快照不显示告警；在面板中关闭升级通知时清除告警，重新打开后从 0 开始计数。webhook 通道只计 POST 的结果：读不到凭据由面板的 webhook 状态显示，不计数；插件停止打断的请求也不计数。计数只在内存中，重载后从 0 开始：重载时引擎丢弃启动前的积压，问题还在时新事件很快再次达到 3 次。
 - **已结束的升级记录不再重试**：投递失败的事件由引擎退避重试（最多 12 次、30 分钟）。重试前如果这条升级记录已自动结束（会话已归档、不存在或已关闭，提问已不再等待），事件从队列丢弃，不再发送，`events.jsonl` 写 `outbox-closed`（字段与 `outbox-expired` 相同，`reason` 是结束原因）。
 - **预筛**：`escalation.prefilter` 写 `{ command, script }`；脚本输出 `{"action":"suppress"}` 时不发送。没有配置就不预筛。
 - **编辑面板**：时段规则（免等时段的删除和添加、其余时段的等待分钟数，每处都有保存按钮，结果在原位置提示成功或失败原因）；“Grok bot 类个人机器人通知 Webhook”（地址、域名、8 位识别码，保存或更换地址，发测试通知）。通知记录不在面板列出，在“待办总览”的处理记录中查看；`escalation.snapshot` 仍返回 `recentDeliveries`。
