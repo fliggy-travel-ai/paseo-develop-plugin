@@ -97,7 +97,7 @@
 - **幕僚长会话通道**（`paseo-agent`）：
   - 找目标：在目标主机上取带工作区标签 `escalation.target.workspaceLabel`（默认“幕僚长”）、未归档的工作区中，标签包含 `escalation.target.agentLabels`（默认 `role=coordinator`）全部键值的未归档会话；有多个时取最近活动（`updatedAt` 最新）的一个。每次投递时现查，幕僚长接班换会话后自动跟上。
   - 目标主机：`escalation.target.serverId` 不写表示本机；写另一台主机的 serverId 时，经已登记主机通道发送（与子会话事件转发相同的通道）。两台主机都发给 Mac mini 上的幕僚长时，只在 MacBook 上写 Mac mini 的 serverId。
-  - 发送：排队送达（`activeTurnBehavior: queue`），幕僚长正在运行时等这一轮结束；`messageId` 是通知编号。消息第一行是中文摘要（事件类型、来源会话名、需求号、主机、问题正文；合并通知逐条列出），之后是与 webhook 相同的结构化负载（JSON）。合并窗口、时段规则、预筛、去重不变。
+  - 发送：排队送达（`activeTurnBehavior: queue`），幕僚长正在运行时等这一轮结束；`messageId` 是通知编号。消息第一行是中文摘要（事件类型、来源会话名、需求号、主机、问题正文；合并通知逐条列出），之后是精简的结构化负载（JSON，webhook 负载不变）：保留 `schemaVersion`、`id`、`event`、`agentId`、`needId`、`serverId`、`workspaceTitle`、`requestId`、`answerVia`、`prompts`（每题一份问题、选项，answerKey 与问题不同时才保留）、`audience`、`presence`、`correlationKey`、`at`；出错事件加 `error`（错误原文或状态变化，截断到 500 字）；收尾、换号等其他事件的数据放在 `detail`；合并通知的 `events` 成员同样精简。去掉原始请求数据、`questionSummary`、`paseo_agent_id` 等重复内容，单问提问约 1.5KB 以内。合并窗口、时段规则、预筛、去重不变。
   - 不发给自己：事件来自幕僚长会话自己时只记录；合并通知去掉幕僚长自己的成员。非主会话的事件沿用现有规则只记录。
   - 失败：找不到目标会话、连不上目标主机或读不到列表时，已知没有发送，引擎按原规则退避重试。发送本身报错时结果未知（可能已经送达）：不重发，事件移出队列，`events.jsonl` 写 `delivery-unknown`。两种情况都计入连续失败告警。
   - 送达时 `events.jsonl` 的 `delivered` 记 `channel: paseo-agent`、`targetAgentId`、`targetServerId`。

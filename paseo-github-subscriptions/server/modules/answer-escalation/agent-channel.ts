@@ -3,7 +3,7 @@ import type { SharedDaemon } from '../../core/daemon.ts';
 import type { Notice } from '../../notify/engine.ts';
 import { connectRegisteredHost } from '../../notify/peer.ts';
 import type { EscalationTarget } from './config.ts';
-import { webhookPayload } from './webhook.ts';
+import { buildAskedExtra } from './webhook.ts';
 
 /**
  * 升级通知的“幕僚长会话”通道：在目标主机上找带工作区标签的工作区中、会话标签全部匹配的未归档会话，
@@ -70,7 +70,51 @@ function memberLine(notice: Notice, needOf?: (agentId: string) => string | null)
   return parts.join(' · ');
 }
 
-/** 第一行中文摘要，之后是与 webhook 相同的结构化负载。 */
+const ERROR_SUMMARY_MAX = 500;
+const KEPT_EXTRA = ['needId', 'serverId', 'workspaceTitle', 'requestId', 'answerVia', 'audience', 'presence'] as const;
+
+type Prompt = { question?: unknown; header?: unknown; answerKey?: unknown; multiSelect?: unknown; options?: Array<{ label?: unknown; description?: unknown; recommended?: unknown }> };
+/** 每道题只留一份问题、选项和（与问题不同时的）answerKey。 */
+function compactPrompt(prompt: Prompt): Record<string, unknown> {
+  return {
+    question: prompt.question,
+    ...(typeof prompt.header === 'string' && prompt.header ? { header: prompt.header } : {}),
+    ...(typeof prompt.answerKey === 'string' && prompt.answerKey !== prompt.question ? { answerKey: prompt.answerKey } : {}),
+    ...(prompt.multiSelect ? { multiSelect: true } : {}),
+    options: (prompt.options ?? []).map(option => ({
+      label: option.label,
+      ...(typeof option.description === 'string' && option.description ? { description: option.description } : {}),
+      ...(option.recommended ? { recommended: true } : {}),
+    })),
+  };
+}
+
+/** 出错事件的错误摘要：轮次失败的错误原文，或会话状态变化；截断到约 500 字。 */
+function errorSummary(data: unknown): string | null {
+  const d = (data && typeof data === 'object' ? data : {}) as { outcome?: { error?: { message?: unknown } }; previous?: unknown; status?: unknown };
+  const text = typeof d.outcome?.error?.message === 'string' ? d.outcome.error.message
+    : typeof d.status === 'string' ? `会话状态：${typeof d.previous === 'string' ? `${d.previous} → ` : ''}${d.status}` : null;
+  return text ? clip(text, ERROR_SUMMARY_MAX) : null;
+}
+
+/**
+ * 幕僚长通道的精简负载（webhook 负载不变）。提问只留一份问题和选项；出错事件留错误摘要；
+ * 收尾、换号、新项目等其他事件的数据本来就小，原样放在 detail 中。合并通知的成员同样精简。
+ */
+export function compactPayload(notice: Notice): Record<string, unknown> {
+  const asked = notice.event === 'asked' ? buildAskedExtra(notice) : undefined;
+  const extra = { ...(asked ?? {}), ...(notice.extra ?? {}) } as Record<string, unknown>;
+  const out: Record<string, unknown> = { schemaVersion: 1, id: notice.id, event: notice.event, agentId: notice.agentId || null, at: notice.at };
+  for (const key of KEPT_EXTRA) if (extra[key] !== undefined && extra[key] !== null) out[key] = extra[key];
+  if (Array.isArray(extra.prompts) && extra.prompts.length) out.prompts = (extra.prompts as Prompt[]).map(compactPrompt);
+  out.correlationKey = typeof extra.correlationKey === 'string' ? extra.correlationKey : notice.key;
+  if (notice.event === 'error') { const error = errorSummary(notice.data); if (error) out.error = error; }
+  else if (notice.event !== 'asked' && notice.data && typeof notice.data === 'object') out.detail = notice.data;
+  if (notice.events?.length) out.events = notice.events.map(compactPayload);
+  return out;
+}
+
+/** 第一行中文摘要，之后是精简的结构化负载。 */
 export function agentMessage(notice: Notice, needOf?: (agentId: string) => string | null): string {
   const members = notice.events?.length ? notice.events : [notice];
   let summary: string;
@@ -80,7 +124,7 @@ export function agentMessage(notice: Notice, needOf?: (agentId: string) => strin
     for (const m of members) counts.set(EVENT_NAMES[m.event] ?? m.event, (counts.get(EVENT_NAMES[m.event] ?? m.event) ?? 0) + 1);
     summary = `【升级通知】合并 ${members.length} 条（${[...counts].map(([name, n]) => `${name} ${n}`).join('、')}）\n${members.map(m => `- ${memberLine(m, needOf)}`).join('\n')}`;
   }
-  return `${summary}\n\n结构化负载（JSON）：\n${JSON.stringify(webhookPayload(notice))}`;
+  return `${summary}\n\n结构化负载（JSON）：\n${JSON.stringify(compactPayload(notice))}`;
 }
 
 /** 去掉幕僚长自己的事件；全部去掉时返回 null。 */
