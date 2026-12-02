@@ -12,6 +12,8 @@ export const ModuleStatusSchema = z.strictObject({
   reason: z.string().optional(),
   /** 最近一次未捕获的异步错误，模块仍在运行。 */
   lastUncaught: z.strictObject({ at: z.string(), summary: z.string() }).optional(),
+  /** 模块运行中需要用户处理的告警，例如对外通知连续投递失败。模块关闭或出错时没有。 */
+  alert: z.string().optional(),
 });
 export type ModuleStatus = z.infer<typeof ModuleStatusSchema>;
 

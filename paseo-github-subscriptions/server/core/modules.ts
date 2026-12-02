@@ -30,6 +30,11 @@ export interface ModuleContext<Config, Services> {
   readonly baseDirectory: string;
   /** 运行中出错时调用，状态改为出错。 */
   fail(error: unknown): void;
+  /**
+   * 登记模块的告警来源，例如对外通知连续投递失败。modules.status 每次读取时调用它，
+   * 只在模块运行时返回告警；模块关闭或出错时不返回，告警跟随模块开关。
+   */
+  alert(read: () => string | null): void;
 }
 
 export interface ModuleDefinition<Config, Services> {
@@ -87,7 +92,14 @@ export function summarizeError(error: unknown): string {
   return text.length > 300 ? `${text.slice(0, 299)}…` : text || '未知错误';
 }
 
-interface Entry { id: string; label: string; state: ModuleStatus['state']; reason?: string; lastUncaught?: { at: string; summary: string }; redact: (error: unknown) => string; cleanup?: Cleanup }
+interface Entry { id: string; label: string; state: ModuleStatus['state']; reason?: string; lastUncaught?: { at: string; summary: string }; alert?: () => string | null; redact: (error: unknown) => string; cleanup?: Cleanup }
+
+/** 运行中模块的告警。读取出错时不返回告警，只写日志，不影响 modules.status。 */
+function readAlert(entry: Entry, log: (line: string) => void): string | null {
+  if (entry.state !== 'running' || !entry.alert) return null;
+  try { return entry.alert() || null; }
+  catch (error) { log(`${entry.label}读取告警失败：${entry.redact(error)}`); return null; }
+}
 
 export function startModules<Services>(definitions: readonly ModuleDefinition<any, Services>[], options: StartOptions<Services>): ModuleHost {
   const storage = new AsyncLocalStorage<{ moduleId: string }>();
@@ -113,7 +125,11 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
   const snapshot = (): ModulesSnapshot => ({
     instance: { role: options.instance.role, legacy: options.instance.legacy },
     config: { path: options.machine.path, source: options.machine.source, errors: [...options.machine.errors] },
-    modules: entries.map(({ id, label, state, reason, lastUncaught }) => ({ id, label, state, ...(reason ? { reason } : {}), ...(lastUncaught ? { lastUncaught } : {}) })),
+    modules: entries.map(entry => {
+      const { id, label, state, reason, lastUncaught } = entry;
+      const alert = readAlert(entry, log);
+      return { id, label, state, ...(reason ? { reason } : {}), ...(lastUncaught ? { lastUncaught } : {}), ...(alert ? { alert } : {}) };
+    }),
   });
   options.server.handle(modulesStatus, async () => snapshot());
 
@@ -161,6 +177,7 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
         instance: options.instance, config, machine: options.machine, services: options.services,
         stateDirectory: options.stateDirectory, baseDirectory: options.baseDirectory,
         fail: error => { entry.state = 'error'; entry.reason = entry.redact(error); },
+        alert: read => { entry.alert = read; },
       }));
       if (typeof cleanup === 'function') entry.cleanup = cleanup;
       if (entry.state === 'off') entry.state = 'running';

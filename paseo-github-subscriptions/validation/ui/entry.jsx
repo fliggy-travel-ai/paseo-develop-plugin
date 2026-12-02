@@ -64,6 +64,21 @@ if (escalationScene) {
         : null,
   };
 }
+// ?notifyAlert=finalize|recovered|off：收尾通知模块运行中且连续投递失败（页面顶部显示告警）、已恢复（没有告警）、
+// 本机设置中已关闭但服务端仍报告告警（告警跟随开关，不显示）。
+const notifyAlert = params.get('notifyAlert');
+if (notifyAlert) {
+  const off = notifyAlert === 'off';
+  handle.daemon.machineSettings.modules.push(
+    { id: 'dispatch.finalize', label: '主会话收尾', enabled: !off, state: 'running', reloadRequired: true },
+    { id: 'capacity.mainSessions', label: '主会话容量', enabled: true, state: 'running', reloadRequired: true },
+  );
+  if (notifyAlert !== 'recovered') {
+    handle.daemon.moduleAlerts['dispatch.finalize'] = '收尾通知已连续 3 次投递失败（最近一次：找不到幕僚长会话）';
+    handle.daemon.moduleAlerts['capacity.mainSessions'] = '容量和换号通知的 Webhook 鉴权被拒绝（HTTP 401），已连续 5 次投递失败，请在升级通知中更换鉴权信息';
+  }
+  if (off) delete handle.daemon.moduleAlerts['capacity.mainSessions'];
+}
 // ?click=<文字>：渲染后点击第一个包含这段文字的可点元素，例如点开额度标签，用于无头浏览器截图弹出层。
 const clickText = params.get('click');
 if (clickText) {

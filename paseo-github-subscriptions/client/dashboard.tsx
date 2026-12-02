@@ -7,7 +7,7 @@ import { DrawerOverlay, type DrawerId } from './drawers.tsx';
 import { ago } from './format.ts';
 import { gateExceptionLabel, gateExcluded, toggleGateExclusion } from '../shared/quota-gate.ts';
 import { GitHubSubscriptionsViews } from './screen/index.tsx';
-import { computeHasAlert, computeTodoCount, setLastNonTodoPage } from './sidebar-state.ts';
+import { computeHasAlert, computeTodoCount, runningModuleAlerts, setLastNonTodoPage } from './sidebar-state.ts';
 import { errorMessage } from './store.ts';
 import { Btn, Card, Chip, FeatureCard, Notice, Segmented, useControlState, useStoreState, useUi } from './ui.tsx';
 
@@ -1102,6 +1102,7 @@ export function MainScreen(props: PluginScreenProps) {
 
   const hasAlert = computeHasAlert(storeState, controlState);
   const todoCount = computeTodoCount(controlState);
+  const moduleAlerts = runningModuleAlerts(controlState);
 
   return (
     <View style={[s.page, { flexDirection: compact ? 'column' : 'row', position: 'relative' }]}>
@@ -1188,6 +1189,14 @@ export function MainScreen(props: PluginScreenProps) {
             <Text style={s.text}>读取本机设置失败：{[controlState.machineSettingsError, ...(controlState.machineSettings?.errors ?? [])].filter(Boolean).join('；')}</Text>
           </Notice>
         ) : null}
+        {moduleAlerts.map(item => (
+          <Notice key={item.id} tone="danger">
+            <View style={[s.row, { justifyContent: 'space-between', flexWrap: 'wrap' }]}>
+              <Text style={s.text}>{item.alert}</Text>
+              <Btn small label="查看" onPress={() => openDrawer('escalation')} />
+            </View>
+          </Notice>
+        ))}
         {page === 'providers' ? <ProvidersPage onOpenDrawer={openDrawer} /> : null}
         {page === 'answer' ? <AnswerPage onOpenDrawer={openDrawer} /> : null}
         {page === 'github' ? <GithubPage onOpenDrawer={openDrawer} /> : null}

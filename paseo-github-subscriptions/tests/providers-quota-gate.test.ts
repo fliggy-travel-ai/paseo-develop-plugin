@@ -140,6 +140,7 @@ test('创建钩子拒绝耗尽账号和有达标备选时的低额度账号，�
     stateDirectory: home,
     baseDirectory: home,
     fail: () => {},
+    alert: () => {},
   });
   assert.ok(hook);
   const request = { config: { cwd: home, provider: 'codex-empty' } };
@@ -179,6 +180,7 @@ test('低额度账号在本机没有达标备选时（即使存在额度未知�
     stateDirectory: home,
     baseDirectory: home,
     fail: () => {},
+    alert: () => {},
   });
   assert.ok(hook);
   const warn = context.mock.method(console, 'warn', () => {});
@@ -216,6 +218,7 @@ test('excludeProviders 命中的 Provider 完全跳过额度检查，未命中�
     stateDirectory: home,
     baseDirectory: home,
     fail: () => {},
+    alert: () => {},
   });
   assert.ok(hook);
   for (const provider of ['codex', 'codex-2', 'claude-user']) {
@@ -276,6 +279,7 @@ test('snapshot 列出本机 Provider，configure 写回 machine.json 并让钩�
     stateDirectory: home,
     baseDirectory: home,
     fail: () => {},
+    alert: () => {},
   });
   assert.ok(hook);
   assert.deepEqual(await handlers.get(quotaGateSnapshot.name)!({}), {
@@ -381,6 +385,7 @@ test('Antigravity 按请求模型的模型族分别判定额度，并正确处�
     stateDirectory: base,
     baseDirectory: base,
     fail: () => {},
+    alert: () => {},
   });
   assert.ok(hook);
   const reqOrchestrator = { config: { cwd: base, provider: 'antigravity-2', model: 'gemini-pro-orchestrator-neon' } };

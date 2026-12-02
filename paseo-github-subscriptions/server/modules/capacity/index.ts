@@ -71,6 +71,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Awaite
     let journalLoaded = false;
     let cooldownLoaded = false;
     const clearing = new Set<string>();
+    context.alert(() => notifier?.alert?.() ?? null);
     const readSnapshot = async () => {
       if (deps.readSnapshot) return deps.readSnapshot();
       const config = context.machine.section<{ sourceId: string }>('claudeAccounts');
@@ -89,7 +90,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Awaite
     });
     const start = (async () => {
       try { state = JSON.parse(await readFile(statePath, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-      notifier = await (deps.notifier ?? createNotifier)(context.machine, directory, { daemon: context.services.daemon });
+      notifier = await (deps.notifier ?? createNotifier)(context.machine, directory, { daemon: context.services.daemon, subject: '容量和换号通知' });
       const { client } = await context.services.daemon.ready();
       const port = (deps.migrationPort ?? daemonMigrationPort)(client, context.config.migration.handoffTemplate, audit,
         (event, body) => notifier!.send(event, event === 'lb_exception' ? { autoResume: null, trigger: null, ...body } : body, `${event}:${body.oldAgentId}:${body.reason ?? ''}:${event === 'lb_exception' && ['interrupted', 'needs_review'].includes(String(body.reason)) ? 'recovery' : randomUUID()}`), abort.signal, journal);
