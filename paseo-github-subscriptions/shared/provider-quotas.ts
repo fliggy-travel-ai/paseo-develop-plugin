@@ -7,6 +7,7 @@ export const PROVIDER_QUOTA_SOURCE_IDS = [
   'codex-multi',
   'qoder',
   'glm',
+  'magpie',
 ] as const;
 export type ProviderQuotaSourceId = (typeof PROVIDER_QUOTA_SOURCE_IDS)[number];
 

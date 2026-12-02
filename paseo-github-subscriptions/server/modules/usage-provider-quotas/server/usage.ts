@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { getSystemProxy, smartFetch } from "./net.ts";
+import { discoverMagpieAccounts, fetchMagpieUsage, MagpieAccountInputSchema } from "./magpie.ts";
 import { discoverTokenSwitchAccounts, fetchTokenHubUsage } from "./token-switch.ts";
 import {
   balanceToneFromRemaining,
@@ -1060,6 +1061,14 @@ export function createUsageSources(): UsageSourceRegistration[] {
       input: AccountInputSchema,
       discover: async (scope) => discoverGlmAccounts(scope),
       fetch: async (raw) => fetchGlmUsage(AccountInputSchema.parse(raw)),
+    },
+    {
+      id: "magpie",
+      label: "Magpie",
+      icon: "icons/magpie.svg",
+      input: MagpieAccountInputSchema,
+      discover: async (scope) => discoverMagpieAccounts(scope, readProvidersConfig(), REAL_HOME),
+      fetch: async (raw) => fetchMagpieUsage(MagpieAccountInputSchema.parse(raw)),
     },
   ];
 }

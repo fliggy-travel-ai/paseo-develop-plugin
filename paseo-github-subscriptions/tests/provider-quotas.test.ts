@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
@@ -20,6 +20,7 @@ import {
 } from '../server/modules/usage-provider-quotas/hide-builtin.ts';
 import { sanitizeUsageReport } from '../server/modules/usage-provider-quotas/server/usage-display.ts';
 import { parseTokenHubCredits } from '../server/modules/usage-provider-quotas/server/token-hub-quota.ts';
+import { discoverMagpieAccounts, fetchMagpieUsage } from '../server/modules/usage-provider-quotas/server/magpie.ts';
 import type { Services } from '../server/modules/types.ts';
 
 function createFakeEnv(options: {
@@ -440,4 +441,275 @@ test('“需要重载”由实际注册的来源推出：配置变化后为 true
   assert.equal((await env.handlers.get('provider-quotas.snapshot')!({})).reloadRequired, true);
   start();
   assert.equal((await env.handlers.get('provider-quotas.snapshot')!({})).reloadRequired, false);
+});
+
+test('usage.providerQuotas：配置 magpie 时注册额度来源，旧插件仍启用时跳过', () => {
+  const okEnv = createFakeEnv({
+    machineJson: {
+      version: 1,
+      modules: { 'usage.providerQuotas': true },
+      providerQuotas: { sources: ['glm', 'magpie'] },
+    },
+  });
+  const okHost = startModules([providerQuotasModule], {
+    server: okEnv.server,
+    instance: resolveInstance('main'),
+    machine: okEnv.machine,
+    services: okEnv.services,
+    stateDirectory: okEnv.root,
+    baseDirectory: okEnv.root,
+  });
+  assert.equal(okHost.status().modules[0]?.state, 'running');
+  assert.deepEqual(okEnv.usageSources.map(s => s.id), ['glm', 'magpie']);
+
+  const blockedEnv = createFakeEnv({
+    machineJson: {
+      version: 1,
+      modules: { 'usage.providerQuotas': true },
+      providerQuotas: { sources: ['magpie'] },
+    },
+    paseoConfigJson: {
+      plugins: {
+        'provider-quotas-usage-source': {
+          source: 'directory',
+          path: '/tmp/provider-quotas-usage-source',
+          enabled: true,
+        },
+      },
+    },
+  });
+  const blockedHost = startModules([providerQuotasModule], {
+    server: blockedEnv.server,
+    instance: resolveInstance('main'),
+    machine: blockedEnv.machine,
+    services: blockedEnv.services,
+    stateDirectory: blockedEnv.root,
+    baseDirectory: blockedEnv.root,
+  });
+  assert.deepEqual(blockedEnv.usageSources, []);
+  assert.equal(blockedHost.status().modules[0]?.state, 'error');
+});
+
+test('magpie 账户发现：跳过已停用 Provider、支持派生 Provider 与默认 settings.json、拒绝非本机地址及按会话过滤', () => {
+  const home = mkdtempSync(join(tmpdir(), 'ghsub-magpie-home-'));
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  writeFileSync(
+    join(home, '.claude', 'settings.json'),
+    JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425' } }),
+  );
+
+  // 父级 claude 停用但派生 claude-magpie 启用时，仍应发现 claude-magpie，且不发现已停用的 claude。
+  const providers = {
+    claude: { enabled: false },
+    'claude-magpie': {
+      enabled: true,
+      extends: 'claude',
+      label: 'Claude · Magpie API 池',
+      env: {
+        CLAUDE_CONFIG_DIR: '/tmp/isolated-claude-magpie/.claude',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      },
+    },
+    'claude-remote': {
+      enabled: true,
+      extends: 'claude',
+      env: { ANTHROPIC_BASE_URL: 'https://api.example.com' },
+    },
+  };
+
+  const globalDiscovered = discoverMagpieAccounts({ kind: 'global' }, providers, home);
+  assert.deepEqual(globalDiscovered.map(a => a.key), ['claude-magpie']);
+  assert.equal(globalDiscovered[0]?.label, 'Claude · Magpie API 池');
+  assert.equal(globalDiscovered[0]?.harness, 'Claude');
+  assert.equal(globalDiscovered[0]?.provider, 'claude-magpie');
+  assert.deepEqual(globalDiscovered[0]?.input, {
+    providerId: 'claude-magpie',
+    label: 'Claude · Magpie API 池',
+    kind: 'claude',
+    quotaUrl: 'http://127.0.0.1:3425/v1/magpie/quotas',
+  });
+
+  // 默认 claude 未停用时，从 <home>/.claude/settings.json 发现本地 Magpie。
+  const defaultDiscovered = discoverMagpieAccounts({ kind: 'global' }, {}, home);
+  assert.deepEqual(defaultDiscovered.map(a => a.key), ['claude']);
+  assert.deepEqual(defaultDiscovered[0]?.input, {
+    providerId: 'claude',
+    label: 'claude',
+    kind: 'claude',
+    quotaUrl: 'http://127.0.0.1:3425/v1/magpie/quotas',
+  });
+
+  // 会话作用域只返回匹配的 provider，且会话覆盖了非本机地址时跳过。
+  const sessionMatch = discoverMagpieAccounts(
+    { kind: 'session', provider: 'claude-magpie', env: {} },
+    providers,
+    home,
+  );
+  assert.deepEqual(sessionMatch.map(a => a.key), ['claude-magpie']);
+
+  const sessionOther = discoverMagpieAccounts(
+    { kind: 'session', provider: 'other-provider', env: {} },
+    providers,
+    home,
+  );
+  assert.deepEqual(sessionOther, []);
+
+  const sessionNonLocal = discoverMagpieAccounts(
+    { kind: 'session', provider: 'claude-magpie', env: { ANTHROPIC_BASE_URL: 'https://api.example.com' } },
+    providers,
+    home,
+  );
+  assert.deepEqual(sessionNonLocal, []);
+});
+
+test('magpie 额度查询：汇总多 Key 余额池、单 Key、归零、窗口型、无匹配及错误场景', async () => {
+  const baseInput = {
+    providerId: 'claude-magpie',
+    label: 'Claude · Magpie API 池',
+    kind: 'claude',
+    quotaUrl: 'http://127.0.0.1:3425/v1/magpie/quotas',
+  };
+
+  // 1. 多 Key Anthropic 余额池 + 混杂其他上游行
+  const poolReport = await fetchMagpieUsage(baseInput, {
+    fetchImpl: (async () => new Response(JSON.stringify({
+      data: [
+        {
+          provider: 'anthropic',
+          name: 'Anthropic',
+          kind: 'balance',
+          user: 'pool-a@example.com',
+          balance: '≈$100.00',
+          readAt: '2026-12-01T06:00:00.000Z',
+          last: true,
+        },
+        {
+          provider: 'anthropic',
+          name: 'Anthropic',
+          kind: 'balance',
+          user: 'pool-b@example.com',
+          balance: '≈$99.99',
+          readAt: '2026-12-01T06:01:00.000Z',
+        },
+        {
+          provider: 'anthropic',
+          name: 'Anthropic',
+          kind: 'balance',
+          user: 'pool-c@example.com',
+          balance: '≈$99.99',
+          readAt: '2026-12-01T05:59:00.000Z',
+        },
+        {
+          provider: 'anthropic',
+          name: 'Anthropic',
+          kind: 'balance',
+          user: 'pool-d@example.com',
+          balance: '≈$99.99',
+          readAt: '2026-12-01T05:58:00.000Z',
+        },
+        {
+          provider: 'codex',
+          name: 'Codex',
+          kind: 'window',
+          windows: [{ name: '7 days', remaining: 100 }],
+        },
+        {
+          provider: 'grok',
+          name: 'Grok',
+          kind: 'window',
+          windows: [{ name: '7 days', remaining: 46 }],
+        },
+        {
+          provider: 'agy-cli',
+          name: 'Antigravity',
+          kind: 'window',
+          windows: [{ name: 'Gemini · 7 days', remaining: 85 }],
+        },
+      ],
+    }), { status: 200 })) as unknown as typeof fetch,
+  });
+
+  assert.equal(poolReport.status, 'available');
+  assert.equal(poolReport.planLabel, '4 个上游 Key');
+  assert.equal(poolReport.observedAt, '2026-12-01T06:01:00.000Z');
+  assert.deepEqual(poolReport.windows, []);
+  assert.deepEqual(poolReport.balances, [
+    { id: 'pool_total', label: '池子总余额', remaining: 399.97, unit: 'usd', tone: 'ok' },
+    { id: 'account_1', label: 'pool-a@example.com（当前）', remaining: 100, unit: 'usd', tone: 'ok' },
+    { id: 'account_2', label: 'pool-b@example.com', remaining: 99.99, unit: 'usd', tone: 'ok' },
+    { id: 'account_3', label: 'pool-c@example.com', remaining: 99.99, unit: 'usd', tone: 'ok' },
+    { id: 'account_4', label: 'pool-d@example.com', remaining: 99.99, unit: 'usd', tone: 'ok' },
+  ]);
+  assert.deepEqual(poolReport.details, [
+    { id: 'provider_id', label: 'Provider ID', value: 'claude-magpie' },
+    { id: 'last_served', label: '最近路由', value: 'pool-a@example.com' },
+  ]);
+
+  // 2. 单 Key 不重复输出 pool_total，余额为 $0.00 时标为 danger
+  const singleZero = await fetchMagpieUsage(baseInput, {
+    fetchImpl: (async () => new Response(JSON.stringify({
+      data: [
+        { provider: 'anthropic', name: 'Anthropic', kind: 'balance', user: 'single@example.com', balance: '$0.00' },
+      ],
+    }), { status: 200 })) as unknown as typeof fetch,
+  });
+  assert.equal(singleZero.status, 'available');
+  assert.deepEqual(singleZero.balances, [
+    { id: 'account_1', label: 'single@example.com', remaining: 0, unit: 'usd', tone: 'danger' },
+  ]);
+
+  // 3. 窗口型上游（如 codex）：解析窗口并跳过 total 汇总窗
+  const codexReport = await fetchMagpieUsage(
+    { ...baseInput, providerId: 'codex-magpie', kind: 'codex' },
+    {
+      fetchImpl: (async () => new Response(JSON.stringify({
+        data: [
+          {
+            provider: 'codex',
+            name: 'Codex',
+            kind: 'window',
+            user: 'codex@example.com',
+            windows: [
+              { name: 'total', remaining: 50 },
+              { name: '7 days', remaining: 85 },
+            ],
+          },
+        ],
+      }), { status: 200 })) as unknown as typeof fetch,
+    },
+  );
+  assert.equal(codexReport.status, 'available');
+  assert.equal(codexReport.planLabel, '1 个上游账号');
+  assert.equal(codexReport.windows.length, 1);
+  assert.equal(codexReport.windows[0]?.remainingPct, 85);
+
+  // 4. 无匹配上游行 -> unavailable(no_quota)
+  const emptyReport = await fetchMagpieUsage(baseInput, {
+    fetchImpl: (async () => new Response(JSON.stringify({
+      data: [{ provider: 'codex', kind: 'window', windows: [] }],
+    }), { status: 200 })) as unknown as typeof fetch,
+  });
+  assert.deepEqual(emptyReport, {
+    status: 'unavailable',
+    problem: { kind: 'no_quota', detail: 'Magpie 未返回对应上游的额度信息' },
+  });
+
+  // 5. 错误处理：HTTP 500、网络异常、格式无效、非本机地址
+  const httpErr = await fetchMagpieUsage(baseInput, {
+    fetchImpl: (async () => new Response('fail', { status: 500 })) as unknown as typeof fetch,
+  });
+  assert.deepEqual(httpErr, { status: 'error', error: 'Magpie 额度接口返回 HTTP 500' });
+
+  const netErr = await fetchMagpieUsage(baseInput, {
+    fetchImpl: (async () => { throw new Error('ECONNREFUSED'); }) as unknown as typeof fetch,
+  });
+  assert.equal(netErr.status, 'error');
+
+  const badJson = await fetchMagpieUsage(baseInput, {
+    fetchImpl: (async () => new Response('{bad', { status: 200 })) as unknown as typeof fetch,
+  });
+  assert.deepEqual(badJson, { status: 'error', error: 'Magpie 额度接口返回格式无效' });
+
+  const nonLoopback = await fetchMagpieUsage({ ...baseInput, quotaUrl: 'https://api.example.com/v1/magpie/quotas' });
+  assert.deepEqual(nonLoopback, { status: 'error', error: 'Magpie 额度地址必须为本机回环地址' });
 });
