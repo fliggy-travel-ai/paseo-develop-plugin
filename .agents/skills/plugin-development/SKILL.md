@@ -50,6 +50,7 @@ description: 修改「开发自动化」Paseo 插件时使用：改已有功能�
 ## 3. 测试
 
 - 每个行为改动在 `tests/` 中加或改测试。依赖守护进程或文件系统的逻辑通过端口参数注入假实现，参考 `dispatch-finalize/finalize.ts` 的 `FinalizePort`。
+- 按会话轮次、额度或升级状态做判断的逻辑，测试要包括会话在等待期间被心跳、订阅事件或其他会话的消息唤醒的情况。这些消息在时间线中不产生用户消息条目。
 - 改送达、RPC、重载或模块开关后的加载行为时，运行 `npm run test:daemon`。
 - 改界面时，按 `validation/ui/README.md` 跑组件预览并录制 GIF，把 GIF 交给主会话核对界面。预览是假宿主，不能代替在真实 Paseo 中的验收。
 
