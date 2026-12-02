@@ -81,7 +81,7 @@ async function runtimeFixture() {
     directory: dir,
     machineName: 'test',
     section: { timezone: 'Asia/Singapore', immediate: settings.immediate, delayMinutes: 0, newObjects: false, quotaAlerts: { enabled: false } },
-    settings: { read: () => settings, update: () => {}, error: () => null } as never,
+    settings: { read: () => settings, update: (patch: Partial<typeof settings>) => Object.assign(settings, patch), error: () => null } as never,
     server: { addHook: () => () => {} } as never,
     daemon: { ready: async () => ({ paseo, client: {} }) } as never,
     roles: { read: async () => ({ pinned: new Set<string>(), archived: new Set<string>() }) } as never,
@@ -96,7 +96,7 @@ async function runtimeFixture() {
     state: 'pending', reason: '等待回答', prompts: [{ question: `问题 ${n}`, header: '问题', multiSelect: false, allowOther: true, options: [] }],
   } as never);
   const waitHits = async (count: number) => { for (let i = 0; i < 200 && state.hits < count; i++) await new Promise(r => setTimeout(r, 10)); assert.ok(state.hits >= count, `webhook 收到 ${state.hits} 次请求`); await new Promise(r => setTimeout(r, 20)); };
-  return { runtime, state, logs, stored, ask, waitHits, done: async () => { await runtime.stop(); globalThis.fetch = originalFetch; await rm(dir, { recursive: true, force: true }); } };
+  return { runtime, state, logs, stored, settings, ask, waitHits, done: async () => { await runtime.stop(); globalThis.fetch = originalFetch; await rm(dir, { recursive: true, force: true }); } };
 }
 
 test('运行时：webhook 连续 3 次返回 401 时快照 error 告警，下一次投递成功后清除', async () => {
@@ -135,6 +135,37 @@ test('运行时：在界面更换 webhook 后清除告警', async () => {
     assert.match((await f.runtime.snapshot()).error ?? '', /HTTP 401/);
     await f.runtime.configureWebhook({ url: 'https://hook.example.test/new', auth: 'X-Test: new-secret' }); // scan-allow
     assert.deepEqual(f.stored.map(item => item.url), ['https://hook.example.test/new']); // scan-allow
+    assert.equal((await f.runtime.snapshot()).error, null);
+  } finally { await f.done(); }
+});
+
+test('运行时：升级通知开关关闭时快照不显示投递告警', async () => {
+  const f = await runtimeFixture();
+  try {
+    for (let i = 1; i <= 3; i++) { f.ask(); await f.waitHits(i); }
+    assert.match((await f.runtime.snapshot()).error ?? '', /HTTP 401/);
+    // 设置文件中的开关被改为关闭（不经过 configure）：只隐藏，不清除计数。
+    f.settings.enabled = false;
+    assert.equal((await f.runtime.snapshot()).error, null);
+    f.settings.enabled = true;
+    assert.match((await f.runtime.snapshot()).error ?? '', /已连续 3 次/);
+  } finally { await f.done(); }
+});
+
+test('运行时：在界面关闭升级通知时清除告警，重新打开后从 0 开始计数', async () => {
+  const f = await runtimeFixture();
+  try {
+    for (let i = 1; i <= 3; i++) { f.ask(); await f.waitHits(i); }
+    assert.match((await f.runtime.snapshot()).error ?? '', /HTTP 401/);
+    const closed = await f.runtime.configure({ enabled: false });
+    assert.equal(closed.enabled, false);
+    assert.equal(closed.status, 'stopped');
+    assert.equal(closed.error, null);
+    const reopened = await f.runtime.configure({ enabled: true });
+    assert.equal(reopened.error, null, '重新打开后不带旧计数');
+    // 重新打开后再失败 1 次：计数是 1，不是 4，不告警。
+    const hits = f.state.hits;
+    f.ask(); await f.waitHits(hits + 1);
     assert.equal((await f.runtime.snapshot()).error, null);
   } finally { await f.done(); }
 });

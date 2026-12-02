@@ -561,7 +561,10 @@ export class EscalationRuntime {
     const before = this.settings();
     // 时段规则合并后整体校验，不合法就整个拒绝。
     EscalationScheduleSchema.parse({ timezone: patch.timezone ?? before.timezone, immediate: patch.immediate ?? before.immediate, delayMinutes: patch.delayMinutes ?? before.delayMinutes });
+    const wasEnabled = before.enabled;
     this.options.settings.update(patch);
+    // 关闭升级通知时清除投递告警；重新打开后从 0 开始计数。
+    if (wasEnabled && patch.enabled === false) this.deliveryHealth.clear();
     return this.snapshot();
   }
 
@@ -611,7 +614,7 @@ export class EscalationRuntime {
     return {
       enabled: settings.enabled,
       status: failed ? 'error' : settings.enabled ? 'running' : 'stopped',
-      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? this.deliveryHealth.alert() ?? await this.quotaCredentialWarning(),
+      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? (settings.enabled ? this.deliveryHealth.alert() : null) ?? await this.quotaCredentialWarning(),
       blockedReason: blocked,
       timezone: settings.timezone,
       immediate: settings.immediate,
