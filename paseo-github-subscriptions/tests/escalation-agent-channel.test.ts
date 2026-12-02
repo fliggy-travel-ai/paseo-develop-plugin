@@ -252,16 +252,31 @@ test('收尾与容量通知器：paseo-agent 通道排队发给幕僚长会话�
     assert.equal(fake.sent[1]!.text.split('\n')[0], '【升级通知】换号异常 · 主机 macmini · 原因：needs_review');
     assert.equal(fake.sent[0]!.messageId, 'finalize:main:2702:ok');
     assert.deepEqual(await f.outbox(), []);
+    assert.deepEqual((await f.audits()).filter(a => a.phase === 'delivered').map(a => a.event), ['main_finalized', 'lb_exception'], '送达后审计写 delivered');
+  } finally { await f.done(); }
+});
+
+test('收尾与容量通知器：幕僚长通道下容量事件只记录、不发送；换号事件照常送达', async () => {
+  const fake = fakeHost();
+  const f = await notifierFixture('paseo-agent', fake.host);
+  try {
+    await f.notifier.send('capacity', { available: 1 }, 'capacity:1');
+    await f.notifier.send('main_migrated', { oldAgentId: 'a' }, 'main_migrated:a::1');
+    assert.deepEqual(fake.sent.map(item => item.text.split('\n')[0]), ['【升级通知】主会话换号 · 主机 macmini']);
+    assert.deepEqual(await f.outbox(), []);
+    const audits = await f.audits();
+    assert.deepEqual(audits.filter(a => a.event === 'capacity').map(a => a.phase), ['queued', 'recorded-only']);
+    assert.deepEqual(audits.filter(a => a.event === 'main_migrated').map(a => a.phase), ['queued', 'delivered']);
   } finally { await f.done(); }
 });
 
 test('收尾与容量通知器：发送报错按结果未知处理，不重发；找不到目标留在队列重试；webhook 通道不走幕僚长通道', async () => {
   const failing = await notifierFixture('paseo-agent', fakeHost({ send: async () => { throw new Error('SEND_FAILED'); } }).host);
   try {
-    await failing.notifier.send('capacity', { available: 1 }, 'capacity:1');
+    await failing.notifier.send('lb_exception', { oldAgentId: 'a', reason: 'manual' }, 'lb_exception:a:manual:1');
     assert.deepEqual(await failing.outbox(), [], '结果未知：移出队列');
     const unknown = (await failing.audits()).find(a => a.phase === 'delivery-unknown')!;
-    assert.deepEqual({ event: unknown.event, reason: unknown.reason }, { event: 'capacity', reason: 'send-failed' });
+    assert.deepEqual({ event: unknown.event, reason: unknown.reason }, { event: 'lb_exception', reason: 'send-failed' });
   } finally { await failing.done(); }
   const missing = await notifierFixture('paseo-agent', fakeHost({ agents: async () => [] }).host);
   try {
@@ -273,6 +288,6 @@ test('收尾与容量通知器：发送报错按结果未知处理，不重发�
   try {
     await webhook.notifier.send('capacity', { available: 1 }, 'capacity:2');
     assert.deepEqual(webhook.opened, [], 'webhook 通道不打开幕僚长通道');
-    assert.ok((await webhook.audits()).some(a => a.phase === 'delivery-failed'), '没有配置 webhook：按改动前的行为记投递失败');
+    assert.ok((await webhook.audits()).some(a => a.phase === 'delivery-failed'), 'webhook 通道照常投递容量事件（引擎的失败审计不带事件名）；没有配置 webhook 时按改动前的行为记投递失败');
   } finally { await webhook.done(); }
 });
