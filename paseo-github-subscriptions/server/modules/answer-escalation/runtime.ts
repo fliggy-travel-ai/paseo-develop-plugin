@@ -614,7 +614,7 @@ export class EscalationRuntime {
     return {
       enabled: settings.enabled,
       status: failed ? 'error' : settings.enabled ? 'running' : 'stopped',
-      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? (settings.enabled ? this.deliveryHealth.alert() : null) ?? await this.quotaCredentialWarning(),
+      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? (settings.enabled ? this.deliveryHealth.alert() ?? await this.quotaCredentialWarning() : null),
       blockedReason: blocked,
       timezone: settings.timezone,
       immediate: settings.immediate,

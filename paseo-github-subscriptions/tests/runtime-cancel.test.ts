@@ -122,6 +122,21 @@ test('额度报警已开启但找不到凭据：页面给出警告；有凭据�
   } finally { f.done(); }
 });
 
+test('升级通知开关关闭时，额度报警缺凭据的提示不进快照 error（开关关闭时额度报警也不发送）', async () => {
+  const f = fixture();
+  try {
+    const section = { ...ESCALATION_FALLBACK, quotaAlerts: { enabled: true } };
+    const settings = createSettingsStore(join(f.dir, 's-switch.json'), RuntimeSettingsSchema, runtimeDefaults(section));
+    const runtime = new EscalationRuntime({ server: f.server as never, daemon: f.daemon as never, roles: f.roles, directory: f.dir, machineName: 'test', section, settings, quotaCredentials: async () => null, log: () => {} });
+    assert.match((await runtime.snapshot()).error ?? '', /额度报警.*没有找到凭据/);
+    const closed = await runtime.configure({ enabled: false });
+    assert.equal(closed.status, 'stopped');
+    assert.equal(closed.error, null);
+    const reopened = await runtime.configure({ enabled: true });
+    assert.match(reopened.error ?? '', /额度报警.*没有找到凭据/, '重新打开后提示恢复');
+  } finally { f.done(); }
+});
+
 test('子会话免提醒：置顶工作区里与父会话同工作区的子会话只清它自己；父会话移出列表（归档）后按主会话保留提醒', async () => {
   const f = fixture();
   try {
