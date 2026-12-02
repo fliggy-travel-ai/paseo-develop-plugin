@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_KEEP_BACKUPS, RESUME_PROMPT, classifySendOutput, postActivationSteps, recheckBeforeReload, resumeInterruptedAgents, splitAfterReload, type ResumePort, type ResumeSend, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
+import { DEFAULT_KEEP_BACKUPS, RESUME_PROMPT, classifySendError, classifySendOutput, describeAttempts, postActivationSteps, recheckBeforeReload, resumeInterruptedAgents, splitAfterReload, type ProviderRow, type ResumePort, type SendAttempt, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
 
 test('参数：角色和提交必填，目录按角色默认', () => {
   assert.deepEqual(parseDeployArgs(['--role', 'provider', '--ref', 'v1.2.0'], '/Users/me'), {
@@ -223,16 +223,47 @@ test('发送输出：只有成功返回且会话 ID 一致才算已发送', () =
   assert.equal(classifySendOutput('a1', null), 'unknown');
 });
 
-function fakePort(snapshots: ((sent: string[]) => ReturnType<typeof row>[])[], sendResult: (id: string) => ResumeSend | Error) {
-  const sent: string[] = []; const prompts: string[] = []; let reads = 0;
+test('发送报错：连不上守护进程和守护进程回复不接收算确定没送达', () => {
+  // 2026-12-02 在 Mac mini 上真实运行所得：给不存在的会话发送，以及连不上的守护进程地址。
+  const missingAgent = JSON.stringify({ error: { code: 'SEND_FAILED', message: 'Failed to send message: Agent not found: 00000000-0000-4000-8000-000000000000' } }, null, 2);
+  const unreachable = JSON.stringify({ error: { code: 'DAEMON_UNREACHABLE', message: 'Cannot connect to daemon at 127.0.0.1:9: Connection timed out', details: 'Check the selected endpoint and credentials.' } }, null, 2);
+  assert.equal(classifySendError(missingAgent).result, 'not-sent');
+  assert.equal(classifySendError(unreachable).result, 'not-sent');
+  assert.match(classifySendError(unreachable).reason!, /^DAEMON_UNREACHABLE：Cannot connect/);
+  const send = (message: string, code = 'SEND_FAILED') => classifySendError(JSON.stringify({ error: { code, message } })).result;
+  assert.equal(send('Failed to send message: Timed out waiting for connection to send message'), 'not-sent');
+  assert.equal(send('Failed to send message: Provider unavailable requestType=send_agent_message_request code=x', 'x'), 'not-sent');
+});
+
+test('发送报错：请求发出后超时、断开、回复读不懂和报错读不懂算结果未知', () => {
+  const send = (message: string, code = 'SEND_FAILED') => classifySendError(JSON.stringify({ error: { code, message } })).result;
+  assert.equal(send('Failed to send message: Timeout waiting for message (15000ms)'), 'unknown');
+  assert.equal(send('Failed to send message: Transport closed'), 'unknown');
+  assert.equal(send('Failed to send message: Daemon client closed'), 'unknown');
+  assert.equal(send('Failed to send message: WebSocket closed while draining'), 'unknown');
+  assert.equal(send('Failed to send message: Response validation failed for send_agent_message_response'), 'unknown');
+  assert.equal(send('something', 'NEW_CODE'), 'unknown');
+  assert.equal(classifySendError('Segmentation fault').result, 'unknown');
+  assert.equal(classifySendError('').result, 'unknown');
+  assert.equal(classifySendError(undefined).result, 'unknown');
+});
+
+function fakePort(snapshots: ((sent: string[]) => ReturnType<typeof row>[])[], sendResult: (id: string, count: number) => SendAttempt['result'] | Error, providers: (reads: number) => ProviderRow[] = () => [{ provider: 'cloud-session', status: 'available' }]) {
+  const sent: string[] = []; const prompts: string[] = []; let reads = 0; let providerReads = 0;
   const port: ResumePort = {
     listAgents: async () => snapshots[Math.min(reads++, snapshots.length - 1)]!(sent),
-    send: async (id, prompt) => { sent.push(id); prompts.push(prompt); const result = sendResult(id); if (result instanceof Error) throw result; return result; },
+    listProviders: async () => providers(providerReads++),
+    send: async (id, prompt) => {
+      sent.push(id); prompts.push(prompt);
+      const result = sendResult(id, sent.filter(item => item === id).length);
+      if (result instanceof Error) throw result;
+      return { result, ...(result === 'sent' ? {} : { reason: result === 'not-sent' ? 'SEND_FAILED：Agent not ready' : 'SEND_FAILED：Transport closed' }) };
+    },
     sleep: async () => {},
   };
-  return { port, sent, prompts };
+  return { port, sent, prompts, providerReads: () => providerReads };
 }
-const timing = { settleMs: 4, confirmMs: 4, pollMs: 1 };
+const timing = { settleMs: 4, readyMs: 4, confirmMs: 4, pollMs: 1 };
 
 test('重载后继续：被打断的各发一次，读回运行算已恢复', async () => {
   const recorded = [row('a', 'running'), row('b', 'running')];
@@ -242,6 +273,7 @@ test('重载后继续：被打断的各发一次，读回运行算已恢复', as
   ], () => 'sent');
   const results = await resumeInterruptedAgents(recorded, port, timing);
   assert.deepEqual(results.map(result => [result.agent.id, result.outcome]), [['a', 'resumed'], ['b', 'resumed']]);
+  assert.deepEqual(results.map(result => describeAttempts(result.attempts)), ['第 1 次已发送', '第 1 次已发送']);
   assert.deepEqual(sent, ['a', 'b']);
   assert.deepEqual(prompts, [RESUME_PROMPT, RESUME_PROMPT]);
   assert.equal(RESUME_PROMPT, '插件重载打断了上一轮，请从中断处继续。');
@@ -256,6 +288,54 @@ test('重载后继续：结果未知不重发，仍在运行和读不到的不�
     ['a', 'unknown'], ['b', 'sent-not-running'], ['c', 'still-running'], ['d', 'missing'], ['e', 'unknown'],
   ]);
   assert.deepEqual(sent, ['a', 'b', 'e']);
+  assert.equal(describeAttempts(results[4]!.attempts), '第 1 次结果未知（连接断开）');
+});
+
+test('重载后继续：确定没送达时重发一次，第二次送达后读回恢复', async () => {
+  const recorded = [row('a', 'running'), row('b', 'running')];
+  const { port, sent } = fakePort([
+    done => [row('a', done.filter(id => id === 'a').length >= 2 ? 'running' : 'idle'), row('b', 'idle')],
+  ], (id, count) => id === 'a' ? (count === 1 ? 'not-sent' : 'sent') : 'not-sent');
+  const results = await resumeInterruptedAgents(recorded, port, timing);
+  assert.deepEqual(results.map(result => [result.agent.id, result.outcome]), [['a', 'resumed'], ['b', 'not-sent']]);
+  assert.deepEqual(sent, ['a', 'a', 'b', 'b']);
+  assert.equal(describeAttempts(results[0]!.attempts), '第 1 次确定没送达（SEND_FAILED：Agent not ready）；第 2 次已发送');
+  assert.equal(results[1]!.attempts!.length, 2);
+});
+
+test('重载后继续：确定没送达后读回已在运行，不重发', async () => {
+  const recorded = [row('a', 'running')];
+  const { port, sent } = fakePort([
+    () => [row('a', 'idle')],
+    () => [row('a', 'running')],
+  ], () => 'not-sent');
+  const results = await resumeInterruptedAgents(recorded, port, timing);
+  assert.equal(results[0]!.outcome, 'resumed');
+  assert.deepEqual(sent, ['a']);
+});
+
+test('重载后继续：等 Provider 恢复可用再发，等不到的不发', async () => {
+  const recorded = [row('a', 'running'), row('b', 'running', 'antigravity-2/model')];
+  const providers = (reads: number): ProviderRow[] => [
+    { provider: 'cloud-session', status: reads >= 2 ? 'available' : 'unavailable' },
+    { provider: 'antigravity-2', status: 'unavailable' },
+  ];
+  const { port, sent, providerReads } = fakePort([
+    () => [row('a', 'idle'), row('b', 'idle', 'antigravity-2/model')],
+    done => [row('a', done.includes('a') ? 'running' : 'idle'), row('b', 'idle', 'antigravity-2/model')],
+  ], () => 'sent', providers);
+  const results = await resumeInterruptedAgents(recorded, port, timing);
+  assert.deepEqual(results.map(result => [result.agent.id, result.outcome]), [['a', 'resumed'], ['b', 'provider-not-ready']]);
+  assert.deepEqual(sent, ['a']);
+  assert.ok(providerReads() >= 3, '应等到 cloud-session 可用后才发');
+});
+
+test('重载后继续：Provider 列表读不到时继续等，到时不发', async () => {
+  const recorded = [row('a', 'running')];
+  const { port, sent } = fakePort([() => [row('a', 'idle')]], () => 'sent', () => { throw new Error('daemon 重启中'); });
+  const results = await resumeInterruptedAgents(recorded, port, timing);
+  assert.equal(results[0]!.outcome, 'provider-not-ready');
+  assert.deepEqual(sent, []);
 });
 
 test('重载后继续：先等会话停下，等待期内停下的算被打断', async () => {
