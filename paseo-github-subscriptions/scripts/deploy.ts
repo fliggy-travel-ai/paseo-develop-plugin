@@ -42,7 +42,7 @@ function listAgents(options: DeployOptions): AgentRow[] {
  * 重载后让被打断的会话继续：等 Provider 重新可用再发。确定没送达的重发一次，结果未知的不重发。
  * 日志只记会话、结果和报错的第一行，不记消息内容。
  */
-async function resumeAfterReload(options: DeployOptions, recorded: AgentRow[], pluginRunning: boolean): Promise<ResumeResult[]> {
+async function resumeAfterReload(options: DeployOptions, recorded: AgentRow[], pluginRunning: boolean, providersBefore: ProviderRow[]): Promise<ResumeResult[]> {
   if (!pluginRunning) return recorded.map(agent => ({ agent, outcome: 'skipped' as const }));
   return resumeInterruptedAgents(recorded, {
     listAgents: async () => listAgents(options),
@@ -56,7 +56,7 @@ async function resumeAfterReload(options: DeployOptions, recorded: AgentRow[], p
       }
     },
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
-  });
+  }, undefined, providersBefore);
 }
 
 function reportResume(results: ResumeResult[]) {
@@ -99,6 +99,7 @@ async function main() {
 
   let recorded: AgentRow[] = [];
   let finished: AgentRow[] = [];
+  let providersBefore: ProviderRow[] = [];
   if (options.reload && hosted.length) {
     const busy = runningTurns(listAgents(options), hosted);
     if (busy.length && options.resumeInterrupted) {
@@ -163,6 +164,11 @@ async function main() {
           if (recorded.length || finished.length) console.log(`重载前再次读回：${recorded.length} 个会话仍在运行，${finished.length} 个已自己结束本轮。`);
         }
       }
+      // 记下重载前各 Provider 的状态：重载后只要求 Provider 回到这个状态，见 providerReady。
+      if (recorded.length) {
+        try { providersBefore = JSON.parse(paseo(options, ['provider', 'ls', '--json'])) as ProviderRow[]; }
+        catch (error) { console.warn(`警告：重载前读取 Provider 列表失败，重载后只认 available：${error instanceof Error ? error.message.split('\n')[0] : String(error)}`); }
+      }
       try { paseo(options, ['plugin', 'reload', pluginId]); }
       catch (error) {
         if (recorded.length) {
@@ -180,7 +186,7 @@ async function main() {
     for (const step of postActivationSteps({ activated, pluginRunning, role: options.role, tracked: recorded.length + finished.length })) {
       if (step === 'resume') {
         const finishedResults = finished.map(agent => ({ agent, outcome: 'finished-before-reload' as const }));
-        reportResume([...finishedResults, ...await resumeAfterReload(options, recorded, pluginRunning)]);
+        reportResume([...finishedResults, ...await resumeAfterReload(options, recorded, pluginRunning, providersBefore)]);
       } else {
         console.log('文件已部署并加载，开始验收定时任务工作区模块。');
         await checkScheduleHost(options.host);

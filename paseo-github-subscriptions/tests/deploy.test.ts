@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_KEEP_BACKUPS, RESUME_PROMPT, classifySendError, classifySendOutput, describeAttempts, postActivationSteps, recheckBeforeReload, resumeInterruptedAgents, splitAfterReload, type ProviderRow, type ResumePort, type SendAttempt, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
+import { DEFAULT_KEEP_BACKUPS, RESUME_PROMPT, classifySendError, classifySendOutput, describeAttempts, postActivationSteps, providerReady, recheckBeforeReload, resumeInterruptedAgents, splitAfterReload, type ProviderRow, type ResumePort, type SendAttempt, parseDeployArgs, assertRoleChange, roleFileContent, readRoleFile, providersHostedBy, prunePreviousBackups, runningTurns, pluginIdFor } from '../scripts/deploy-lib.ts';
 
 test('参数：角色和提交必填，目录按角色默认', () => {
   assert.deepEqual(parseDeployArgs(['--role', 'provider', '--ref', 'v1.2.0'], '/Users/me'), {
@@ -328,6 +328,31 @@ test('重载后继续：等 Provider 恢复可用再发，等不到的不发', a
   assert.deepEqual(results.map(result => [result.agent.id, result.outcome]), [['a', 'resumed'], ['b', 'provider-not-ready']]);
   assert.deepEqual(sent, ['a']);
   assert.ok(providerReads() >= 3, '应等到 cloud-session 可用后才发');
+});
+
+test('重载后继续：重载前就不是 available 的 Provider，回到原状态即算恢复', async () => {
+  const recorded = [row('a', 'running', 'antigravity-2/model'), row('b', 'running')];
+  const before: ProviderRow[] = [{ provider: 'antigravity-2', status: 'error' }, { provider: 'cloud-session', status: 'available' }];
+  const providers = (reads: number): ProviderRow[] => reads === 0
+    ? [{ provider: 'cloud-session', status: 'unavailable' }]
+    : [{ provider: 'antigravity-2', status: 'error' }, { provider: 'cloud-session', status: 'available' }];
+  const { port, sent } = fakePort([
+    () => [row('a', 'idle', 'antigravity-2/model'), row('b', 'idle')],
+    done => [row('a', done.includes('a') ? 'running' : 'idle', 'antigravity-2/model'), row('b', done.includes('b') ? 'running' : 'idle')],
+  ], () => 'sent', providers);
+  const results = await resumeInterruptedAgents(recorded, port, timing, before);
+  assert.deepEqual(results.map(result => [result.agent.id, result.outcome]), [['a', 'resumed'], ['b', 'resumed']]);
+  assert.deepEqual(sent, ['a', 'b']);
+});
+
+test('Provider 恢复判定：available 即恢复；重载前不是 available 时回到同一状态才算；重载前 available 的仍要等 available', () => {
+  const before: ProviderRow[] = [{ provider: 'x', status: 'error' }, { provider: 'y', status: 'available' }];
+  assert.equal(providerReady({ provider: 'x', status: 'error' }, before), true);
+  assert.equal(providerReady({ provider: 'x', status: 'unavailable' }, before), false);
+  assert.equal(providerReady({ provider: 'y', status: 'error' }, before), false);
+  assert.equal(providerReady({ provider: 'y', status: 'available' }, before), true);
+  assert.equal(providerReady({ provider: 'z', status: 'error' }, before), false, '重载前没有读到的只认 available');
+  assert.equal(providerReady({ provider: 'z', status: 'error' }, []), false);
 });
 
 test('重载后继续：Provider 列表读不到时继续等，到时不发', async () => {
