@@ -194,13 +194,24 @@ export const DEFAULT_RESUME_TIMING: ResumeTiming = { settleMs: 30_000, readyMs: 
 const providerOf = (agent: AgentRow) => agent.provider.split('/')[0]!;
 
 /**
+ * 重载后 Provider 是否已恢复：状态为 available；或者重载前已读到它，当时就不是 available，现在回到同一个状态。
+ * 有的 Provider 在 `paseo provider ls` 中长期显示 error，却能正常运行会话（2026-12-02 MacBook 的 Antigravity），
+ * 只认 available 会白等到超时并跳过发送。重载前是 available 的，仍要等到 available。
+ */
+export function providerReady(row: ProviderRow, before: readonly ProviderRow[]): boolean {
+  if (row.status === 'available') return true;
+  const previous = before.find(item => item.provider === row.provider);
+  return !!previous && previous.status !== 'available' && previous.status === row.status;
+}
+
+/**
  * 重载后让被打断的会话继续：
  * 1. 读回记下的会话，等它们不在运行（最多 settleMs）；到时仍在运行的不算被打断。
- * 2. 等被打断会话的 Provider 在 `paseo provider ls` 中为 available（最多 readyMs）。到时没有恢复可用的 Provider，其会话不发送。
+ * 2. 等被打断会话的 Provider 恢复到重载前的状态（最多 readyMs），见 providerReady。到时没有恢复的 Provider，其会话不发送。
  * 3. 被打断的会话各发一次 RESUME_PROMPT。确定没送达时，读回会话仍不在运行就重发一次；结果未知时不重发。
  * 4. 读回已发送的会话，最多等 confirmMs，看到运行即算已恢复。
  */
-export async function resumeInterruptedAgents(recorded: readonly AgentRow[], port: ResumePort, timing: ResumeTiming = DEFAULT_RESUME_TIMING): Promise<ResumeResult[]> {
+export async function resumeInterruptedAgents(recorded: readonly AgentRow[], port: ResumePort, timing: ResumeTiming = DEFAULT_RESUME_TIMING, before: readonly ProviderRow[] = []): Promise<ResumeResult[]> {
   if (!recorded.length) return [];
   let split = splitAfterReload(recorded, await port.listAgents());
   for (let waited = 0; split.stillRunning.length && waited < timing.settleMs; waited += timing.pollMs) {
@@ -216,7 +227,7 @@ export async function resumeInterruptedAgents(recorded: readonly AgentRow[], por
   for (let waited = 0; needed.size; waited += timing.pollMs) {
     let rows: ProviderRow[] = [];
     try { rows = await port.listProviders(); } catch { /* 读不到时继续等 */ }
-    for (const row of rows) if (needed.has(row.provider) && row.status === 'available') ready.add(row.provider);
+    for (const row of rows) if (needed.has(row.provider) && providerReady(row, before)) ready.add(row.provider);
     if (ready.size === needed.size || waited >= timing.readyMs) break;
     await port.sleep(timing.pollMs);
   }
