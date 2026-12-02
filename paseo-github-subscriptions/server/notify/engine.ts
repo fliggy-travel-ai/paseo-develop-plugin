@@ -494,7 +494,8 @@ export class Engine {
         const failure = this.state.failures![job.notice.key];
         if (failure) failure.deliveredAt = now;
       } catch (error) {
-        if((error as any)?.suppressed){await this.audit({phase:'recorded-only',mode:this.config.delivery,notice:job.notice});this.state.seen[job.notice.key]=now;this.state.outbox=this.state.outbox.filter(x=>x!==job);await this.save(this.state);continue;}
+        // 带 phase 的“只记录”错误按 outbox-expired 的字段写审计（例如升级记录已结束：outbox-closed）。
+        if((error as any)?.suppressed){const {phase,reason}=error as {phase?:string;reason?:string};await this.audit(phase?{phase,mode:this.config.delivery,key:job.notice.key,event:job.notice.event,reason,attempts:job.attempts,at:job.notice.at,eventId:job.notice.id}:{phase:'recorded-only',mode:this.config.delivery,notice:job.notice});this.state.seen[job.notice.key]=now;this.state.outbox=this.state.outbox.filter(x=>x!==job);await this.save(this.state);continue;}
         if((error as any)?.deferred){job.next=now+10_000;await this.audit({phase:'deferred',reason:(error as any).reason,mode:this.config.delivery,eventId:job.notice.id});await this.save(this.state);continue;}
         await this.audit({
           phase: "delivery-failed",
