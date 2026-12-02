@@ -21,7 +21,8 @@ export function pruneAutomationSeen(seen: Record<string, number>, now: number) {
 /**
  * 独立持久队列，沿用升级通知的投递通道和预筛配置：escalation.channel 为 paseo-agent 时排队发给幕僚长会话，
  * 否则 POST 到 escalation.webhook。幕僚长通道发送报错时结果未知，不重发（审计记 delivery-unknown）。
- * 不受升级通知页面开关控制（与改动前一致）。
+ * 容量事件约每 9 分钟一条、负载较大，幕僚长派发前用 capacity.snapshot 实时查：幕僚长通道下只记录，不发送。
+ * 送达后审计写 delivered。不受升级通知页面开关控制（与改动前一致）。
  */
 export async function createNotifier(machine: LoadedMachineConfig, directory: string, options: { daemon?: Pick<SharedDaemon, 'ready'>; open?: (serverId: string | undefined) => Promise<AgentChannelHost> } = {}) {
   const section = machine.section<EscalationSection>('escalation');
@@ -35,6 +36,7 @@ export async function createNotifier(machine: LoadedMachineConfig, directory: st
   if (section.value.channel === 'paseo-agent' && !open) throw Error('升级通知通道为 paseo-agent，但没有守护进程连接');
   const agentChannel = section.value.channel === 'paseo-agent' ? createAgentChannel({ target: section.value.target, open: open! }) : null;
   const engine = new Engine({ hostId: machine.machine ?? 'local', machine: machine.machine ?? 'local', delivery: 'live', mains: [], children: {}, coalesceWindowSeconds: 0 }, state, s => saveState(path, s), async notice => {
+    if (agentChannel && notice.event === 'capacity') throw Object.assign(Error('容量事件不发给幕僚长会话，仅记录'), { suppressed: true });
     if (await prefilter(section.value.prefilter, webhookPayload(notice))) return;
     if (agentChannel) {
       try { await agentChannel(notice); }
@@ -42,9 +44,11 @@ export async function createNotifier(machine: LoadedMachineConfig, directory: st
         if (error instanceof AgentChannelError && error.unknown) throw Object.assign(Error(error.message), { suppressed: true, phase: 'delivery-unknown', reason: error.agentFailure });
         throw error;
       }
+      await audit({ phase: 'delivered', notice });
       return;
     }
     await postNotice(notice, await webhookCredentials(section.value.webhook), abort.signal);
+    await audit({ phase: 'delivered', notice });
   }, async () => false, audit);
   const sweep = async () => { if (pruneAutomationSeen(engine.state.seen, Date.now())) await saveState(path, engine.state); };
   const tick = () => engine.serial(async () => { await sweep(); await engine.tick(); await sweep(); });

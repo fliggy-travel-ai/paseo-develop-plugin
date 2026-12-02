@@ -1,5 +1,7 @@
 # 2702 升级通知改发幕僚长会话：方案
 
+> 容量事件的投递方式已由 [2702-escalation-chief-capacity.md](2702-escalation-chief-capacity.md) 修改：幕僚长通道下容量事件只记录，不发送。
+
 需求：fliggy-travel-ai/deepseek-harness#2702。预选方案见需求单评论 7333594083（主会话按用户偏好预选）。本文记录可行性核实结论和落地细节。
 
 ## 可行性核实
