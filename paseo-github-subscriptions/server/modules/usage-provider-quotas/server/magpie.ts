@@ -52,6 +52,8 @@ const QuotaWindowSchema = z.object({
   name: z.string().optional(),
   used: z.union([z.number(), z.string()]).nullish(),
   remaining: z.union([z.number(), z.string()]).nullish(),
+  resetsAt: z.string().nullish(),
+  text: z.boolean().optional(),
 });
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -128,7 +130,9 @@ export function localMagpieQuotaUrl(base: string | undefined): string | undefine
     if (!["http:", "https:"].includes(url.protocol) || !LOOPBACK_HOSTS.has(url.hostname)) {
       return undefined;
     }
-    const cleanPath = url.pathname.replace(/\/v1(?:\/.*)?$/u, "").replace(/\/+$/u, "");
+    const cleanPath = url.pathname
+      .replace(/\/(?:v1|backend-api)(?:\/.*)?$/u, "")
+      .replace(/\/+$/u, "");
     return `${url.origin}${cleanPath}/v1/magpie/quotas`;
   } catch {
     return undefined;
@@ -429,7 +433,7 @@ export async function fetchMagpieUsage(
 
     (row.windows ?? []).forEach((rawWindow, windowIdx) => {
       const parsedWindow = QuotaWindowSchema.safeParse(rawWindow);
-      if (!parsedWindow.success) return;
+      if (!parsedWindow.success || parsedWindow.data.text === true) return;
       const winName = parsedWindow.data.name?.trim();
       if (winName?.toLowerCase() === "total") return;
 
@@ -443,20 +447,39 @@ export async function fetchMagpieUsage(
             : undefined;
       if (usedPct === undefined) return;
 
+      const resetsMs = parsedWindow.data.resetsAt ? Date.parse(parsedWindow.data.resetsAt) : Number.NaN;
+      const resetsAt = Number.isFinite(resetsMs) ? new Date(resetsMs).toISOString() : null;
       const labelText = winName || `Window ${windowIdx + 1}`;
       const prefixLabel = matched.length > 1 ? `${uniqueBase} · ${labelText}` : labelText;
       windows.push(
         windowFromUsedPct({
           id: `account_${index + 1}_${labelText.toLowerCase().replace(/[^a-z0-9]+/gu, "_")}`,
           label: prefixLabel,
-          summary: windows.length === 0,
+          summary: false,
           utilizationPct: usedPct,
-          resetsAt: null,
+          resetsAt,
           tone: toneFromUsedPct(usedPct),
         }),
       );
     });
   });
+
+  let finalWindows = windows;
+  if (windows.length > 0) {
+    let bestIdx = 0;
+    let bestUsed = windows[0]!.usedPct ?? 0;
+    for (let i = 1; i < windows.length; i += 1) {
+      const candidateUsed = windows[i]!.usedPct ?? 0;
+      if (matched.length > 1 ? candidateUsed < bestUsed : candidateUsed > bestUsed) {
+        bestUsed = candidateUsed;
+        bestIdx = i;
+      }
+    }
+    finalWindows = windows.map((win, i) => ({
+      ...win,
+      summary: i === bestIdx,
+    }));
+  }
 
   const balances: UsageBalance[] =
     usdCount >= 2
@@ -478,14 +501,14 @@ export async function fetchMagpieUsage(
     ...unparsedDetails,
   ];
 
-  const allBalanceRows = matched.every((row) => row.kind === "balance") || (windows.length === 0 && balances.length > 0);
+  const allBalanceRows = matched.every((row) => row.kind === "balance") || (finalWindows.length === 0 && balances.length > 0);
   const planLabel = allBalanceRows ? `${matched.length} 个上游 Key` : `${matched.length} 个上游账号`;
 
   return {
     status: "available",
     planLabel,
     ...(Number.isFinite(latestObservedMs) ? { observedAt: new Date(latestObservedMs).toISOString() } : {}),
-    windows,
+    windows: finalWindows,
     balances,
     details,
   };
