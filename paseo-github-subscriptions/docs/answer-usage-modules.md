@@ -106,7 +106,7 @@
 
 0. 旧插件仍启用时**不复制**（它的状态还在变），停用后重载才复制；切到实际发送前会再试一次。
 1. 旧 `~/.paseo/event-notifications/state.json` → `escalation/state.json`（实际发送模式的去重记录）；`quota-alerts.json` → `escalation/quota-alerts.json`。
-2. 额度报警凭据目录：旧插件默认目录写在旧源码里，请抄进 `escalation.quotaAlerts.fileDirectory`；开了额度报警却没有凭据时，页面显示警告。
+2. 额度报警凭据目录：旧插件默认目录写在旧源码里，请抄进 `escalation.quotaAlerts.fileDirectory`；开了额度报警却没有凭据时，页面显示警告（升级通知开关关闭时额度报警不发送，也不显示这条警告）。
 3. `events.jsonl` 不复制，留作旧记录。`config.json` 不复制：日志里给出建议值（`delivery`、`webhook` 的环境变量名），请手动写入 `machine.json`。`mains`、`children`、`mainAgentsFile` 不再使用。
 4. 切换顺序：先停旧插件，再打开本模块并重载。旧插件未停用时本模块不发送。
 
