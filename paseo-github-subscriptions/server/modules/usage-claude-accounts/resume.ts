@@ -458,6 +458,14 @@ export class ResumeService {
         console.info("会话已迁移、待审或已归档，未自动继续：", job.agentId);
         return;
       }
+      // 任务可能来自旧版本或错误的识别。会话最后一条消息不是额度报错时，不发送继续消息。
+      const last = await lastLoggedMessage(job.agentId);
+      if (!current()) return;
+      if (!isQuotaError(last)) {
+        this.cancel(job.agentId);
+        console.info("会话最后一条消息不是额度报错，未自动继续：", job.agentId);
+        return;
+      }
       job.phase = "sending";
       this.save();
       await cli(["send", job.agentId, PROMPT, "--no-wait", "--json"]);

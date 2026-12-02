@@ -38,7 +38,7 @@ test("a persisted task resumes once after reset and cancels when the session cha
     process.env.PASEO_CLI = cli;
     Date.now = () => now;
     writeFileSync(join(dir, "snapshot.json"), JSON.stringify({ Id: "agent-1", Status: "idle", Archived: false, UpdatedAt: "before", PendingPermissions: [] }));
-    writeFileSync(cli, `#!/usr/bin/env node\nconst fs=require('fs');const path=require('path');const dir=process.env.PASEO_HOME;const cmd=process.argv[2];if(cmd==='usage')console.log(JSON.stringify(${JSON.stringify(report())}));else if(cmd==='inspect')console.log(fs.readFileSync(path.join(dir,'snapshot.json'),'utf8'));else if(cmd==='send'){fs.appendFileSync(path.join(dir,'sent'),'sent\\n');console.log('{}')}else if(cmd==='ls')console.log('[]');else process.exit(1);\n`, { mode: 0o755 });
+    writeFileSync(cli, `#!/usr/bin/env node\nconst fs=require('fs');const path=require('path');const dir=process.env.PASEO_HOME;const cmd=process.argv[2];if(cmd==='usage')console.log(JSON.stringify(${JSON.stringify(report())}));else if(cmd==='inspect')console.log(fs.readFileSync(path.join(dir,'snapshot.json'),'utf8'));else if(cmd==='send'){fs.appendFileSync(path.join(dir,'sent'),'sent\\n');console.log('{}')}else if(cmd==='ls')console.log('[]');else if(cmd==='logs')console.log(JSON.stringify({items:[{type:'assistant_message',text:\"You've hit your 5-hour limit\"}]}));else process.exit(1);\n`, { mode: 0o755 });
     const first = new ResumeService();
     await first.consider("agent-1", "You've hit your 5-hour limit");
     first.setEnabled("agent-1", true);
@@ -82,7 +82,7 @@ test("auto-resume is off by default and follows the user's checkbox choice", asy
     process.env.PASEO_CLI = cli;
     Date.now = () => now;
     writeFileSync(join(dir, "snapshot.json"), JSON.stringify({ Id: "agent-1", Status: "idle", Archived: false, UpdatedAt: "before", PendingPermissions: [] }));
-    writeFileSync(cli, `#!/usr/bin/env node\nconst fs=require('fs');const path=require('path');const dir=process.env.PASEO_HOME;const cmd=process.argv[2];if(cmd==='usage')console.log(JSON.stringify(${JSON.stringify(report())}));else if(cmd==='inspect')console.log(fs.readFileSync(path.join(dir,'snapshot.json'),'utf8'));else if(cmd==='send'){fs.appendFileSync(path.join(dir,'sent'),'sent\\n');console.log('{}')}else if(cmd==='ls')console.log('[]');else process.exit(1);\n`, { mode: 0o755 });
+    writeFileSync(cli, `#!/usr/bin/env node\nconst fs=require('fs');const path=require('path');const dir=process.env.PASEO_HOME;const cmd=process.argv[2];if(cmd==='usage')console.log(JSON.stringify(${JSON.stringify(report())}));else if(cmd==='inspect')console.log(fs.readFileSync(path.join(dir,'snapshot.json'),'utf8'));else if(cmd==='send'){fs.appendFileSync(path.join(dir,'sent'),'sent\\n');console.log('{}')}else if(cmd==='ls')console.log('[]');else if(cmd==='logs')console.log(JSON.stringify({items:[{type:'assistant_message',text:\"You've hit your 5-hour limit\"}]}));else process.exit(1);\n`, { mode: 0o755 });
     const first = new ResumeService();
     await first.consider("agent-1", "You've hit your 5-hour limit");
     first.stop();
@@ -158,7 +158,7 @@ async function withFakeCli(run: (ctx: { dir: string; sent: () => number; jobs: (
     process.env.PASEO_CLI = cli;
     Date.now = () => now;
     writeFileSync(join(dir, "snapshot.json"), JSON.stringify({ Id: "old", Status: "error", Archived: false, UpdatedAt: "revived", PendingPermissions: [] }));
-    writeFileSync(cli, `#!/usr/bin/env node\nconst fs=require('fs');const path=require('path');const dir=process.env.PASEO_HOME;const cmd=process.argv[2];if(cmd==='usage')console.log(JSON.stringify(${JSON.stringify(report())}));else if(cmd==='inspect')console.log(fs.readFileSync(path.join(dir,'snapshot.json'),'utf8'));else if(cmd==='send'){fs.appendFileSync(path.join(dir,'sent'),'sent\\n');console.log('{}')}else if(cmd==='ls')console.log('[]');else process.exit(1);\n`, { mode: 0o755 });
+    writeFileSync(cli, `#!/usr/bin/env node\nconst fs=require('fs');const path=require('path');const dir=process.env.PASEO_HOME;const cmd=process.argv[2];if(cmd==='usage')console.log(JSON.stringify(${JSON.stringify(report())}));else if(cmd==='inspect')console.log(fs.readFileSync(path.join(dir,'snapshot.json'),'utf8'));else if(cmd==='send'){fs.appendFileSync(path.join(dir,'sent'),'sent\\n');console.log('{}')}else if(cmd==='ls')console.log('[]');else if(cmd==='logs')console.log(JSON.stringify({items:[{type:'assistant_message',text:\"You've hit your 5-hour limit\"}]}));else process.exit(1);\n`, { mode: 0o755 });
     await run({
       dir,
       sent: () => existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").split("\n").filter(Boolean).length : 0,

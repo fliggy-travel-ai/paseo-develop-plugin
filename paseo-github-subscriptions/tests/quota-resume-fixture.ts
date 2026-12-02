@@ -36,6 +36,8 @@ export async function fixture(t: TestContext) {
     report: { status: "available", windows: [{ id: "five_hour", usedPct: 100, resetsAt: new Date(value).toISOString() }] },
   }]);
   json("config.json", {});
+  const setLastMessage = (text: string) => json("logs.json", { items: [{ type: "assistant_message", text }] });
+  setLastMessage("You've hit your 5-hour limit · resets 1pm (UTC)");
   setSnapshot("initial");
   setReset(resetAt);
   writeFileSync(cli, `#!/usr/bin/env node
@@ -46,6 +48,7 @@ fs.appendFileSync(path.join(__dirname, "calls"), command + "\\n");
 if (command === "usage") console.log(fs.readFileSync(path.join(__dirname, "usage.json"), "utf8"));
 else if (command === "inspect") console.log(fs.readFileSync(path.join(__dirname, "snapshot.json"), "utf8"));
 else if (command === "ls") console.log("[]");
+else if (command === "logs") console.log(fs.readFileSync(path.join(__dirname, "logs.json"), "utf8"));
 else if (command === "send") console.log("{}");
 else process.exit(1);
 `, { mode: 0o755 });
@@ -92,7 +95,7 @@ else process.exit(1);
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
   };
   return {
-    calls, jobs, setReset, setSnapshot,
+    calls, jobs, setReset, setSnapshot, setLastMessage,
     setTimeline: (entries: TimelineEntry[]) => { timeline = entries; },
     timelineReads: () => reads,
     setResumeCheck: (check: () => Promise<void>) => { checkResume = check; },
