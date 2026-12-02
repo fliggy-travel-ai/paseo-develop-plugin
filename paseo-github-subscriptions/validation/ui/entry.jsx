@@ -45,6 +45,25 @@ if (quota) {
     autoResume: quota !== 'off' && quota !== 'recovered',
   }];
 }
+// ?escalation=chief|chief-missing|webhook：升级通知模块开启，编辑面板分别显示“找到幕僚长会话”“找不到幕僚长会话”和 webhook 原样。
+const escalationScene = params.get('escalation');
+if (escalationScene) {
+  const module = handle.daemon.machineSettings.modules.find(item => item.id === 'answer.escalation');
+  module.enabled = true;
+  module.state = 'running';
+  const base = { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' } };
+  handle.daemon.escalation = {
+    ...handle.daemon.escalation,
+    enabled: true,
+    status: 'running',
+    channel: escalationScene === 'webhook' ? 'webhook' : 'paseo-agent',
+    target: escalationScene === 'chief'
+      ? { found: true, agentId: 'agent-chief', title: '【总协调】幕僚长', host: '示例 Mac mini', ...base, error: null }
+      : escalationScene === 'chief-missing'
+        ? { found: false, agentId: null, title: null, host: null, ...base, error: null }
+        : null,
+  };
+}
 // ?click=<文字>：渲染后点击第一个包含这段文字的可点元素，例如点开额度标签，用于无头浏览器截图弹出层。
 const clickText = params.get('click');
 if (clickText) {

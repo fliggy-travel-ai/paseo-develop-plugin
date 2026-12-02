@@ -457,6 +457,10 @@ export class FakeDaemon {
         };
         return this.escalation;
       case 'escalation.test-webhook':
+        if (this.escalation.channel === 'paseo-agent')
+          return this.escalation.target?.found
+            ? { sent: true, message: `测试通知已排队发给幕僚长会话（${this.escalation.target.title}）` }
+            : { sent: false, message: '测试通知发送失败：找不到幕僚长会话（工作区标签“幕僚长”）' };
         return { sent: true, message: 'Grok 端点已确认收到测试消息' };
       case 'escalation.webhook.configure':
         this.escalation = {

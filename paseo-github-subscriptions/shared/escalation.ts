@@ -18,6 +18,20 @@ export const EscalationSnapshotSchema = z.strictObject({
   immediate: z.array(ImmediateWindowOutSchema),
   delayMinutes: z.number(),
   webhook: z.strictObject({ configured: z.boolean(), hostname: z.string().nullable(), fingerprint: z.string().nullable() }),
+  /** 投递通道：webhook 或 paseo-agent（发给幕僚长会话）。旧版本没有这一项，按 webhook 处理。 */
+  channel: z.enum(['webhook', 'paseo-agent']).optional(),
+  /** paseo-agent 通道当前解析到的幕僚长会话；webhook 通道为 null。 */
+  target: z.strictObject({
+    found: z.boolean(),
+    agentId: z.string().nullable(),
+    title: z.string().nullable(),
+    /** 所在主机的名称（已登记主机的标签）。 */
+    host: z.string().nullable(),
+    workspaceLabel: z.string(),
+    agentLabels: z.record(z.string(), z.string()),
+    /** 读不到时的原因（连不上目标主机等）；找到或只是没有匹配的会话时为 null。 */
+    error: z.string().nullable(),
+  }).nullable().optional(),
   pendingEvents: z.array(z.strictObject({
     id: z.string(), agentId: z.string(), sessionTitle: z.string(), workspaceId: z.string().nullable(),
     questionText: z.string(), notifiedAt: z.string(), delivery: DeliverySchema,
