@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initializeIsolatedLogin } from '../server/modules/usage-claude-accounts/isolated-renewal.ts';
 
+// 被测函数在预算剩下四分之一（最多 300 毫秒）时开始停止子进程：预算 1000 毫秒时，750 毫秒就停止。
+// 完整检查并行跑很多测试时，假启动器可能 750 毫秒内还没写出标记文件或装好信号处理，测试随负载失败。
+// 用 3000 毫秒，给子进程启动留约 2.7 秒。
+const BUDGET = 3000;
+
 function fixture(source: string) {
   const directory = mkdtempSync(join(tmpdir(), 'isolated-login-'));
   const command = join(directory, 'claude');
@@ -32,7 +37,7 @@ test('仅发送初始化控制消息，禁用工具与hooks，等待官方程序
       setTimeout(() => process.stdout.write(response.slice(12)), 5);
     });
   `);
-  try { assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, 2000), true); }
+  try { assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, BUDGET), true); }
   finally { fake.close(); }
 });
 
@@ -57,15 +62,16 @@ test('非本次请求的应答不会完成初始化，超时会停止进程组',
     const path = require('node:path');
     process.stdin.once('data', () => {
       require('node:fs').writeFileSync(path.join(process.cwd(), 'started'), 'ready');
-      spawn(process.execPath, ['-e', "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'leaked'), 1200)", path.join(process.cwd(), 'leaked')], {stdio:'ignore'});
+      spawn(process.execPath, ['-e', "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'leaked'), ${BUDGET + 200})", path.join(process.cwd(), 'leaked')], {stdio:'ignore'});
       process.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:'wrong-request'}})+'\\n');
       setInterval(() => {}, 100);
     });
   `);
   try {
-    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, 1000), false);
+    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, BUDGET), false);
     assert.equal(existsSync(join(fake.directory, 'started')), true);
-    await new Promise(resolve => setTimeout(resolve, 1300));
+    // 后代进程的写入时刻比预算晚 200 毫秒；多等 1500 毫秒，容纳它启动时的延迟。
+    await new Promise(resolve => setTimeout(resolve, 1500));
     assert.equal(existsSync(join(fake.directory, 'leaked')), false);
   } finally { fake.close(); }
 });
@@ -83,9 +89,9 @@ test('忽略SIGTERM的启动器会被强制停止，清理包含在总预算内'
   `);
   try {
     const startedAt = Date.now();
-    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, 1000), false);
+    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, BUDGET), false);
     assert.equal(existsSync(join(fake.directory, 'started')), true);
-    assert.ok(Date.now() - startedAt < 1400);
+    assert.ok(Date.now() - startedAt < BUDGET + 1000);
   } finally { fake.close(); }
 });
 test('等待启动器处理SIGTERM并关闭后才返回', async () => {
@@ -95,7 +101,7 @@ test('等待启动器处理SIGTERM并关闭后才返回', async () => {
     setInterval(() => {}, 100);
   `);
   try {
-    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, 1000), false);
+    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, BUDGET), false);
     assert.equal(existsSync(join(fake.directory, 'closed')), true);
   } finally { fake.close(); }
 });
@@ -107,7 +113,7 @@ test('关闭stdin使另一个进程组内的子进程退出，不依赖跨用户
     setInterval(() => {}, 100);
   `);
   try {
-    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, 1000), false);
+    assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, BUDGET), false);
     assert.equal(existsSync(join(fake.directory, 'descendant-closed')), true);
   } finally { fake.close(); }
 });

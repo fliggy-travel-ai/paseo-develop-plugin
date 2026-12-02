@@ -53,7 +53,7 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 | `github-token` | 独立令牌文件；不从守护进程的 GH_TOKEN 读取 |
 | `state.json` | 版本、偏好、订阅、来源游标、去重、事件、送达和评论登记 |
 | `quota/membership-renewals.json` | 本机 Claude 会员续费日和时间，按额度模块识别的账号邮箱索引。原子替换。无法读取或格式无效时，设置页报错并保留文件。 |
-| `quota/jobs.json` | Claude 会话待继续任务及其重置时间、会话快照时间和发送阶段。到点发送前核对快照时间。 |
+| `quota/jobs.json` | Claude 会话待继续任务及其重置时间、会话快照时间和发送阶段。到点发送前核对快照时间和会话最后一条消息。 |
 | `quota/detections.json` | 已识别额度用尽、还没排上继续任务的 Claude 会话（会话 ID、检测时间、原文中的重置时间），供输入框上方的额度标签使用。原子替换。损坏时报错并保留原文件，本次只在内存中记录。规则见 `docs/answer-usage-modules.md`。 |
 | `escalation/state.json` | 升级通知的队列和去重记录。可解析重置时间的主会话额度错误在首次入队时保存去重键。升级记录已结束的待投递事件在下一次重试时丢弃，`events.jsonl` 写 `outbox-closed`。webhook 连续投递失败的计数只在内存中，不写这个文件。 |
 | `web-requests.json` | 云端网页作答审计记录（最多保留最近 300 条，仅保存自由文本长度与 SHA-256，不存原文） |
@@ -175,7 +175,7 @@ npm run vendor:check
 npm run test:daemon
 ```
 
-`check` 包含类型检查与单元测试。隔离联调用临时 PASEO_HOME、独立端口、固定提供方与网络夹具；没有真实模型调用，没有真实 GitHub 请求。测试结束只停止自建守护进程，并删除临时目录。
+`check` 包含类型检查与单元测试。`check:paseo` 先核对 `@getpaseo/*` 依赖已按声明的版本安装，缺失或版本不符时直接报错并提示先运行 `npm ci --ignore-scripts`，不再继续构建。隔离联调用临时 PASEO_HOME、独立端口、固定提供方与网络夹具；没有真实模型调用，没有真实 GitHub 请求。测试结束只停止自建守护进程，并删除临时目录。
 
 提交保留检查汇总、复现脚本和必要实测记录。下表中的 daemon 原始报告、日志及界面 `out/` 均为本地输出，不随源码提交；可按复现说明重新生成。
 

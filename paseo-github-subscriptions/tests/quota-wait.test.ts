@@ -371,6 +371,7 @@ test('停止后不写状态文件：保存选择报错，取消任务和发送�
     writeFileSync(join(dir, 'paseo'), `#!/usr/bin/env node
 const fs=require('fs'),p=require('path'),d=process.env.PASEO_HOME,c=process.argv[2];
 if(c==='inspect'){const s=JSON.parse(fs.readFileSync(p.join(d,'snapshot.json'),'utf8'));s.Id=process.argv[3];console.log(JSON.stringify(s));}
+else if(c==='logs')console.log(fs.readFileSync(p.join(d,'logs.json'),'utf8'));
 else if(c==='send'){fs.appendFileSync(p.join(d,'sending'),'x');const t=setInterval(()=>{if(fs.existsSync(p.join(d,'release'))){clearInterval(t);console.log('{}');}},20);}
 else console.log('[]');`, { mode: 0o755 });
     clock.now = now + 3600_000 + GRACE;
