@@ -24,6 +24,19 @@ const args = new Map();
 for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i], process.argv[i + 1]);
 const app = args.get('--app') ?? '/Applications/Paseo.app';
 const plugin = resolve(args.get('--plugin') ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
+// 依赖没装好时，构建错误看起来像代码问题（例如找不到 @getpaseo/client 的类型）。先核对再构建。
+const declared = JSON.parse(readFileSync(join(plugin, 'package.json'), 'utf8'));
+const wanted = { ...declared.devDependencies, ...declared.dependencies };
+const broken = Object.entries(wanted).filter(([name]) => name.startsWith('@getpaseo/')).flatMap(([name, version]) => {
+  const manifest = join(plugin, 'node_modules', name, 'package.json');
+  if (!existsSync(manifest)) return [`${name} 没有安装`];
+  const installed = JSON.parse(readFileSync(manifest, 'utf8')).version;
+  return installed === version ? [] : [`${name} 安装的是 ${installed}，声明的是 ${version}`];
+});
+if (broken.length) {
+  console.error(`依赖没有装好：${broken.join('；')}。先在 ${plugin} 下运行 npm ci --ignore-scripts，看到它成功退出后再运行本检查。`);
+  process.exit(1);
+}
 const resources = join(app, 'Contents', 'Resources');
 const asar = join(resources, 'app.asar');
 if (!existsSync(asar)) { console.log(`跳过：没有找到 Paseo（${asar}）。`); process.exit(0); }
