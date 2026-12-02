@@ -363,6 +363,8 @@ test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal �
         delayMinutes: 0,
         newObjects: false,
         quotaAlerts: { enabled: false },
+        channel: "webhook",
+        target: { workspaceLabel: "幕僚长", agentLabels: { role: "coordinator" } },
       },
       settings: {
         read: () => runtimeSettings,

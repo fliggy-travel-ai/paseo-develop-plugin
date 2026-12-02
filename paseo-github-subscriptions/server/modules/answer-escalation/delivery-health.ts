@@ -1,17 +1,25 @@
-/** 同一 webhook 连续投递失败达到这个次数时，在模块快照的 error 中告警。 */
+/** 同一投递目标连续投递失败达到这个次数时，在模块快照的 error 中告警。 */
 export const DELIVERY_ALERT_THRESHOLD = 3;
 
-/** 一次投递失败的原因：HTTP 状态码，或没有拿到响应（网络错误、超时）。 */
-export type DeliveryFailure = { httpStatus: number } | { network: true };
+/**
+ * 一次投递失败的原因。webhook：HTTP 状态码，或没有拿到响应（网络错误、超时）。
+ * 幕僚长会话：找不到目标会话，或发送失败（连不上目标主机、发送报错）。
+ */
+export type DeliveryFailure = { httpStatus: number } | { network: true } | { agent: AgentFailure };
+export type AgentFailure = 'target-missing' | 'send-failed';
+const AGENT_FAILURE_TEXT: Record<AgentFailure, string> = { 'target-missing': '找不到幕僚长会话', 'send-failed': '发给幕僚长会话失败' };
 
 export function deliveryFailureOf(error: unknown): DeliveryFailure {
+  const agent = (error as { agentFailure?: unknown } | null)?.agentFailure;
+  if (agent === 'target-missing' || agent === 'send-failed') return { agent };
   const status = (error as { httpStatus?: unknown } | null)?.httpStatus;
   return typeof status === 'number' ? { httpStatus: status } : { network: true };
 }
 
 /**
- * 升级通知 webhook 的连续投递失败计数。只放在内存中：重载时引擎丢弃启动前的积压，
- * 问题还在时新事件会很快再次达到阈值。webhook 用凭据指纹区分，指纹变化时重新计数。
+ * 升级通知的连续投递失败计数。只放在内存中：重载时引擎丢弃启动前的积压，
+ * 问题还在时新事件会很快再次达到阈值。投递目标用指纹区分（webhook 用凭据指纹，幕僚长会话用目标主机），
+ * 指纹变化时重新计数。
  * 告警文案和日志只写次数和状态码，不写地址、鉴权头和事件内容。
  */
 export class DeliveryHealth {
@@ -45,6 +53,7 @@ export class DeliveryHealth {
   alert(): string | null {
     if (this.count < this.threshold || !this.last) return null;
     const n = this.count;
+    if ('agent' in this.last) return `升级通知已连续 ${n} 次投递失败（最近一次：${AGENT_FAILURE_TEXT[this.last.agent]}）`;
     if ('httpStatus' in this.last && (this.last.httpStatus === 401 || this.last.httpStatus === 403))
       return `Webhook 鉴权被拒绝（HTTP ${this.last.httpStatus}），已连续 ${n} 次投递失败，请在升级通知中更换鉴权信息`;
     const reason = 'httpStatus' in this.last ? `HTTP ${this.last.httpStatus}` : '网络错误';

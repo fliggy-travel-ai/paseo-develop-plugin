@@ -55,7 +55,7 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 | `quota/membership-renewals.json` | 本机 Claude 会员续费日和时间，按额度模块识别的账号邮箱索引。原子替换。无法读取或格式无效时，设置页报错并保留文件。 |
 | `quota/jobs.json` | Claude 会话待继续任务及其重置时间、会话快照时间和发送阶段。到点发送前核对快照时间和会话最后一条消息。 |
 | `quota/detections.json` | 已识别额度用尽、还没排上继续任务的 Claude 会话（会话 ID、检测时间、原文中的重置时间），供输入框上方的额度标签使用。原子替换。损坏时报错并保留原文件，本次只在内存中记录。规则见 `docs/answer-usage-modules.md`。 |
-| `escalation/state.json` | 升级通知的队列和去重记录。可解析重置时间的主会话额度错误在首次入队时保存去重键。升级记录已结束的待投递事件在下一次重试时丢弃，`events.jsonl` 写 `outbox-closed`。webhook 连续投递失败的计数只在内存中，不写这个文件。 |
+| `escalation/state.json` | 升级通知的队列和去重记录。可解析重置时间的主会话额度错误在首次入队时保存去重键。升级记录已结束的待投递事件在下一次重试时丢弃，`events.jsonl` 写 `outbox-closed`。连续投递失败的计数只在内存中，不写这个文件。幕僚长会话通道发送报错（结果未知）的事件移出队列，`events.jsonl` 写 `delivery-unknown`。 |
 | `web-requests.json` | 云端网页作答审计记录（最多保留最近 300 条，仅保存自由文本长度与 SHA-256，不存原文） |
 | `browser-usage.json` | 浏览器环境 `claude.ai` 额度记录、AdsPower 名称解析缓存与可选 AdsPower API key（权限 0600，key 不写日志、不返回前端，前端只显示“已配置/未配置”，支持清除与重新填写，环境变量作为后备；要准确显示环境名称需在扩展选项页填写一次环境序号，单环境自动识别只在单个活跃环境且单个扩展上报时生效） |
 

@@ -20,6 +20,7 @@ import { loadState, saveState } from '../../notify/store.ts';
 import { DEFAULT_LOCAL_CONFIRM_KEYWORDS } from '../../questions.ts';
 import type { RuntimeSettings, EscalationSection } from './config.ts';
 import { createSender } from './deliver.ts';
+import { channelOpener, createAgentChannel } from './agent-channel.ts';
 import { DeliveryHealth, deliveryFailureOf } from './delivery-health.ts';
 import { prefilter } from './prefilter.ts';
 import { QuotaAlerts, isQuotaError, postQuotaAlert, quotaWebhookConfigPath, quotaWebhookCredentials, quotaWebhookFileDir } from './quota.ts';
@@ -189,9 +190,16 @@ export class EscalationRuntime {
       credentials: () => this.credentials(),
       post: (notice, credentials) => postNotice(notice, credentials, this.lifetime.signal),
       records: this.records,
+      ...(section.channel === 'paseo-agent' ? {
+        agentChannel: createAgentChannel({
+          target: section.target,
+          open: channelOpener(async () => ({ paseo, client }), this.lifetime.signal),
+          needOf: id => { const labels = engine.state.agents?.[id]?.labels; return labels?.need || labels?.issue || null; },
+        }),
+      } : {}),
       onDelivered: () => this.deliveryHealth.clear(),
       // 插件停止打断的请求不算投递失败。
-      onFailed: (credentials, error) => { if (!this.lifetime.signal.aborted) this.deliveryHealth.failed(credentialFingerprint(credentials).fingerprint, deliveryFailureOf(error)); },
+      onFailed: (fingerprint, error) => { if (!this.lifetime.signal.aborted) this.deliveryHealth.failed(fingerprint, deliveryFailureOf(error)); },
       log: line => console.log(line),
     });
     const send = async (notice: Notice) => {
@@ -626,3 +634,4 @@ export class EscalationRuntime {
     };
   }
 }
+

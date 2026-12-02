@@ -54,7 +54,7 @@ export const dispatchFinalizeModule: Module = {
       try { pins = JSON.parse(await readFile(pinsPath, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
       let needsBaseline = false;
       try { baseline = JSON.parse(await readFile(baselinePath, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; needsBaseline = true; }
-      notifier = await createNotifier(context.machine, directory);
+      notifier = await createNotifier(context.machine, directory, { daemon: context.services.daemon });
       if (abort.signal.aborted) throw Error('模块已停止');
       const { client, paseo } = await context.services.daemon.ready();
       if (abort.signal.aborted) throw Error('模块已停止');
