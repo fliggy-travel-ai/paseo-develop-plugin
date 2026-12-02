@@ -20,6 +20,7 @@ import { loadState, saveState } from '../../notify/store.ts';
 import { DEFAULT_LOCAL_CONFIRM_KEYWORDS } from '../../questions.ts';
 import type { RuntimeSettings, EscalationSection } from './config.ts';
 import { createSender } from './deliver.ts';
+import { DeliveryHealth, deliveryFailureOf } from './delivery-health.ts';
 import { prefilter } from './prefilter.ts';
 import { QuotaAlerts, isQuotaError, postQuotaAlert, quotaWebhookConfigPath, quotaWebhookCredentials, quotaWebhookFileDir } from './quota.ts';
 import { CLOSED_REASON_TEXT, EscalationRecords } from './records.ts';
@@ -42,6 +43,8 @@ export interface EscalationOptions {
   log?: (line: string) => void;
   /** 测试用：替换凭据读取和投递。 */
   credentials?: () => Promise<WebhookCredentials>;
+  /** 测试用：替换界面更换 webhook 时的 Keychain 写入。 */
+  storeCredentials?: (credentials: WebhookCredentials) => Promise<void>;
   /** 本机确认关键词（来自 machine.json 的 ownerOnly.localKeywords）。 */
   localKeywords?: () => readonly string[];
   /** 在场状态快照读取，填入 asked 通知的 presence 字段。 */
@@ -83,9 +86,12 @@ export class EscalationRuntime {
   private webhookCache: { at: number; value: EscalationSnapshot['webhook'] } | null = null;
   private stopped = false;
   private readonly inflight = new Set<Promise<unknown>>();
+  /** 同一 webhook 连续投递失败的计数，达到阈值时快照 error 告警。 */
+  private readonly deliveryHealth: DeliveryHealth;
 
   constructor(options: EscalationOptions) {
     this.options = options;
+    this.deliveryHealth = new DeliveryHealth(line => this.log(line));
     this.records = new EscalationRecords(join(options.directory, 'records.json'));
     // 影子模式已删除：只用 state.json；旧的 state-shadow.json 不读不写。
     this.statePath = join(options.directory, 'state.json');
@@ -183,6 +189,9 @@ export class EscalationRuntime {
       credentials: () => this.credentials(),
       post: (notice, credentials) => postNotice(notice, credentials, this.lifetime.signal),
       records: this.records,
+      onDelivered: () => this.deliveryHealth.clear(),
+      // 插件停止打断的请求不算投递失败。
+      onFailed: (credentials, error) => { if (!this.lifetime.signal.aborted) this.deliveryHealth.failed(credentialFingerprint(credentials).fingerprint, deliveryFailureOf(error)); },
       log: line => console.log(line),
     });
     const send = async (notice: Notice) => {
@@ -570,8 +579,10 @@ export class EscalationRuntime {
   async configureWebhook(input: { url: string; auth?: string }) {
     const { section } = this.options;
     const auth = input.auth ?? (await webhookCredentials(section.webhook).then(item => item.auth, () => { throw new Error('没有已保存的鉴权头，请同时填写鉴权头'); }));
-    await storeWebhookCredentials(section.webhook, { url: input.url, auth });
+    const credentials = { url: input.url, auth };
+    await (this.options.storeCredentials ? this.options.storeCredentials(credentials) : storeWebhookCredentials(section.webhook, credentials));
     this.webhookCache = null;
+    this.deliveryHealth.clear();
     return this.webhookStatus(true);
   }
 
@@ -585,6 +596,8 @@ export class EscalationRuntime {
     } as Notice;
     try {
       await postNotice(notice, await this.credentials(), this.lifetime.signal);
+      // webhook 已接受请求：连续失败的告警不再成立。
+      this.deliveryHealth.clear();
       return { sent: true, message: '测试通知已发送，结果未确认' };
     } catch (error) { return { sent: false, message: `测试通知发送失败：${summarizeError(error)}` }; }
   }
@@ -598,7 +611,7 @@ export class EscalationRuntime {
     return {
       enabled: settings.enabled,
       status: failed ? 'error' : settings.enabled ? 'running' : 'stopped',
-      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? await this.quotaCredentialWarning(),
+      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? this.deliveryHealth.alert() ?? await this.quotaCredentialWarning(),
       blockedReason: blocked,
       timezone: settings.timezone,
       immediate: settings.immediate,

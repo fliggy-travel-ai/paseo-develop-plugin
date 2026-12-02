@@ -84,6 +84,12 @@ export class EscalationRecords {
     this.save();
   }
 
+  /** 记录已自动结束时返回结束原因，否则返回 null（含没有这条记录）。 */
+  closedReason(id: string): ClosedReason | null {
+    const record = this.records.find(item => item.id === id);
+    return record?.closedAt ? record.closedReason ?? 'resolved' : null;
+  }
+
   acknowledge(id: string): boolean {
     const record = this.records.find(item => item.id === id);
     if (!record) return false;
