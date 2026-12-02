@@ -1,4 +1,7 @@
+import { createPaseoApi } from '@getpaseo/client';
+import type { SharedDaemon } from '../../core/daemon.ts';
 import type { Notice } from '../../notify/engine.ts';
+import { connectRegisteredHost } from '../../notify/peer.ts';
 import type { EscalationTarget } from './config.ts';
 import { webhookPayload } from './webhook.ts';
 
@@ -47,14 +50,21 @@ export function pickTarget(target: Pick<EscalationTarget, 'workspaceLabel' | 'ag
   return matches[0] ?? null;
 }
 
-const EVENT_NAMES: Record<string, string> = { asked: '提问', error: '错误', new_project: '新项目', new_workspace: '新工作区', test: '测试' };
+const EVENT_NAMES: Record<string, string> = {
+  asked: '提问', error: '错误', new_project: '新项目', new_workspace: '新工作区', test: '测试',
+  main_finalized: '主会话收尾', main_migration_planned: '主会话换号计划', main_migrated: '主会话换号', lb_exception: '换号异常', capacity: '容量',
+};
 const clip = (text: string, max = 120) => { const flat = text.replace(/\s+/g, ' ').trim(); return flat.length > max ? `${flat.slice(0, max)}…` : flat; };
 
 function memberLine(notice: Notice, needOf?: (agentId: string) => string | null): string {
-  const parts = [EVENT_NAMES[notice.event] ?? notice.event, `来源：${notice.title || '未命名会话'}`];
+  const parts = [EVENT_NAMES[notice.event] ?? notice.event];
+  // 收尾、容量、换号等自动化事件没有来源会话。
+  if (notice.agentId || notice.title) parts.push(`来源：${notice.title || '未命名会话'}`);
   const need = notice.agentId ? needOf?.(notice.agentId) : null;
   if (need) parts.push(`需求 #${need}`);
   if (notice.machine) parts.push(`主机 ${notice.machine}`);
+  const reason = (notice.data as { reason?: unknown } | null)?.reason;
+  if (typeof reason === 'string' && reason) parts.push(`原因：${reason}`);
   const text = notice.questionSummary?.text;
   if (text) parts.push(clip(text));
   return parts.join(' · ');
@@ -106,5 +116,45 @@ export function createAgentChannel(deps: AgentChannelDeps): (notice: Notice) => 
     } finally {
       await host.close?.().catch(() => {});
     }
+  };
+}
+
+type Ready = Awaited<ReturnType<SharedDaemon['ready']>>;
+type ChannelApi = Ready['paseo'];
+const PAGE_LIMIT = 100;
+
+/** 分页读完列表；游标不前进时报错，不按不完整的列表判断。 */
+async function readAll<Entry>(fetch: (cursor: string | undefined) => Promise<{ entries: Entry[]; pageInfo: { hasMore?: boolean; nextCursor?: string | null } }>): Promise<Entry[]> {
+  const all: Entry[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await fetch(cursor);
+    all.push(...page.entries);
+    if (!page.pageInfo.hasMore) return all;
+    if (!page.pageInfo.nextCursor || page.pageInfo.nextCursor === cursor) throw Error('列表不完整');
+    cursor = page.pageInfo.nextCursor;
+  }
+}
+
+/** 幕僚长会话通道在一台主机上的读写：本机用共享连接，另一台主机经已登记主机通道。 */
+export function channelHost(api: ChannelApi, signal: AbortSignal, close?: () => Promise<void>): AgentChannelHost {
+  return {
+    workspaces: () => readAll(cursor => api.workspaces.list({ includeBackground: true, page: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) } }) as never)
+      .then(entries => (entries as Array<TargetWorkspace & { labels?: string[] }>).map(w => ({ id: w.id, labels: w.labels ?? [], archivedAt: w.archivedAt ?? null }))),
+    agents: labels => readAll(cursor => api.agents.list({ filter: { labels }, includeBackground: true, page: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) }, signal }) as never)
+      .then(entries => (entries as Array<{ agent: TargetAgent }>).map(({ agent }) => ({ id: agent.id, workspaceId: agent.workspaceId ?? null, labels: agent.labels ?? {}, archivedAt: agent.archivedAt ?? null, updatedAt: agent.updatedAt ?? null, title: agent.title ?? null }))),
+    send: (agentId, text, messageId) => api.agents.ref(agentId).send(text, { activeTurnBehavior: 'queue', messageId }),
+    ...(close ? { close } : {}),
+  };
+}
+
+/** 打开目标主机：serverId 不写或等于本机时用共享连接，否则经已登记主机通道连到对方。 */
+export function channelOpener(ready: () => Promise<Pick<Ready, 'paseo' | 'client'>>, signal: AbortSignal): (serverId: string | undefined) => Promise<AgentChannelHost> {
+  return async serverId => {
+    const { paseo, client } = await ready();
+    const local = (client as { getLastServerInfoMessage?: () => { serverId?: string } | null }).getLastServerInfoMessage?.()?.serverId ?? null;
+    if (!serverId || serverId === local) return channelHost(paseo, signal);
+    const peer = await connectRegisteredHost(client, serverId);
+    return channelHost(createPaseoApi(peer), signal, () => peer.close());
   };
 }

@@ -89,7 +89,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Awaite
     });
     const start = (async () => {
       try { state = JSON.parse(await readFile(statePath, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-      notifier = await (deps.notifier ?? createNotifier)(context.machine, directory);
+      notifier = await (deps.notifier ?? createNotifier)(context.machine, directory, { daemon: context.services.daemon });
       const { client } = await context.services.daemon.ready();
       const port = (deps.migrationPort ?? daemonMigrationPort)(client, context.config.migration.handoffTemplate, audit,
         (event, body) => notifier!.send(event, event === 'lb_exception' ? { autoResume: null, trigger: null, ...body } : body, `${event}:${body.oldAgentId}:${body.reason ?? ''}:${event === 'lb_exception' && ['interrupted', 'needs_review'].includes(String(body.reason)) ? 'recovery' : randomUUID()}`), abort.signal, journal);

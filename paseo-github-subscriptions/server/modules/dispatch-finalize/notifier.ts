@@ -1,5 +1,7 @@
 import { join } from 'node:path';
+import type { SharedDaemon } from '../../core/daemon.ts';
 import type { LoadedMachineConfig } from '../../core/machine-config.ts';
+import { AgentChannelError, channelOpener, createAgentChannel, type AgentChannelHost } from '../answer-escalation/agent-channel.ts';
 import type { EscalationSection } from '../answer-escalation/config.ts';
 import { prefilter } from '../answer-escalation/prefilter.ts';
 import { postNotice, webhookCredentials, webhookPayload } from '../answer-escalation/webhook.ts';
@@ -16,17 +18,32 @@ export function pruneAutomationSeen(seen: Record<string, number>, now: number) {
   return changed;
 }
 
-/** 独立持久队列，沿用升级通知的 webhook 和预筛配置。 */
-export async function createNotifier(machine: LoadedMachineConfig, directory: string) {
+/**
+ * 独立持久队列，沿用升级通知的投递通道和预筛配置：escalation.channel 为 paseo-agent 时排队发给幕僚长会话，
+ * 否则 POST 到 escalation.webhook。幕僚长通道发送报错时结果未知，不重发（审计记 delivery-unknown）。
+ * 不受升级通知页面开关控制（与改动前一致）。
+ */
+export async function createNotifier(machine: LoadedMachineConfig, directory: string, options: { daemon?: Pick<SharedDaemon, 'ready'>; open?: (serverId: string | undefined) => Promise<AgentChannelHost> } = {}) {
   const section = machine.section<EscalationSection>('escalation');
   if (!section.ok) throw Error(section.error);
   const path = join(directory, 'notification-state.json');
   const writeAudit = createAuditWriter(join(directory, 'notification-events.jsonl'));
-  const audit = (entry: Record<string, unknown>) => writeAudit({ phase: entry.phase, event: (entry.notice as { event?: string } | undefined)?.event });
+  const audit = (entry: Record<string, unknown>) => writeAudit({ phase: entry.phase, event: (entry.notice as { event?: string } | undefined)?.event ?? entry.event, ...(entry.reason ? { reason: entry.reason } : {}) });
   const state = await loadState(path);
   const abort = new AbortController();
+  const open = options.open ?? (options.daemon ? channelOpener(() => options.daemon!.ready(), abort.signal) : null);
+  if (section.value.channel === 'paseo-agent' && !open) throw Error('升级通知通道为 paseo-agent，但没有守护进程连接');
+  const agentChannel = section.value.channel === 'paseo-agent' ? createAgentChannel({ target: section.value.target, open: open! }) : null;
   const engine = new Engine({ hostId: machine.machine ?? 'local', machine: machine.machine ?? 'local', delivery: 'live', mains: [], children: {}, coalesceWindowSeconds: 0 }, state, s => saveState(path, s), async notice => {
     if (await prefilter(section.value.prefilter, webhookPayload(notice))) return;
+    if (agentChannel) {
+      try { await agentChannel(notice); }
+      catch (error) {
+        if (error instanceof AgentChannelError && error.unknown) throw Object.assign(Error(error.message), { suppressed: true, phase: 'delivery-unknown', reason: error.agentFailure });
+        throw error;
+      }
+      return;
+    }
     await postNotice(notice, await webhookCredentials(section.value.webhook), abort.signal);
   }, async () => false, audit);
   const sweep = async () => { if (pruneAutomationSeen(engine.state.seen, Date.now())) await saveState(path, engine.state); };

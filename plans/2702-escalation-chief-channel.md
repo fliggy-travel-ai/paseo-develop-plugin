@@ -33,6 +33,12 @@
    - 连续失败告警复用现有计数，文案通用化：“升级通知已连续 N 次投递失败（最近一次：找不到幕僚长会话）”“……（最近一次：发给幕僚长会话失败）”。webhook 通道的文案不变。
 5. **跨主机**：MacBook 的升级通知在 MacBook 上判定主会话、合并、按时段规则排队，投递时经已登记主机通道发给 Mac mini 上的幕僚长会话。负载中的 `serverId` 标明来源主机。
 
+## 补充范围：收尾、容量、换号通知
+
+主会话审查方案时发现：`dispatch-finalize/notifier.ts` 的 `createNotifier` 也直接用 `escalation.webhook` 发送 `main_finalized`、`capacity`、`main_migrated`、`main_migration_planned`、`lb_exception`。它不受升级通知开关控制。只读核实 Mac mini 的审计（`finalize/` 和 `capacity/` 的 `notification-events.jsonl`）：12-01 06:00Z 之后各有约 340 次 `delivery-failed`，没有一次送达，与升级通知同一个失效 webhook 一致（审计不记状态码）。
+
+处理：通知器跟随同一个 `escalation.channel`。`paseo-agent` 时用同一个幕僚长通道（排队送达；找不到目标或连不上主机可重试；发送报错按结果未知不重发，审计记 `delivery-unknown`）；`webhook` 时行为不变。摘要行的中文事件名：主会话收尾、容量、主会话换号、主会话换号计划、换号异常。这些事件仍不受升级通知页面开关控制，也不计入升级通知的连续失败告警。
+
 ## 不做
 - 不改界面：编辑面板仍显示 webhook 设置和“发测试通知”（测试只发 webhook）。
 - 不删除 webhook 通道代码，不改额度报警的 webhook。

@@ -225,3 +225,54 @@ test('运行时：找不到幕僚长会话时连续 3 次后快照告警', async
     assert.equal((await f.runtime.snapshot()).error, '升级通知已连续 3 次投递失败（最近一次：找不到幕僚长会话）');
   } finally { await f.done(); }
 });
+
+/** 收尾、容量、换号通知器：跟随 escalation.channel。 */
+async function notifierFixture(channel: 'webhook' | 'paseo-agent', host: AgentChannelHost) {
+  const { createNotifier } = await import('../server/modules/dispatch-finalize/notifier.ts');
+  const { readFile } = await import('node:fs/promises');
+  const dir = await mkdtemp(join(tmpdir(), 'esc-notifier-'));
+  const value = EscalationSectionSchema.parse({ channel });
+  const opened: Array<string | undefined> = [];
+  const machine = { machine: 'macmini', section: () => ({ ok: true, value }) } as never;
+  const notifier = await createNotifier(machine, dir, { open: async id => { opened.push(id); return host; } });
+  const audits = async () => (await readFile(join(dir, 'notification-events.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { phase: string; event?: string; reason?: string });
+  const outbox = async () => (JSON.parse(await readFile(join(dir, 'notification-state.json'), 'utf8')) as { outbox: unknown[] }).outbox;
+  return { notifier, opened, audits, outbox, done: async () => { notifier.stop(); await rm(dir, { recursive: true, force: true }); } };
+}
+
+test('收尾与容量通知器：paseo-agent 通道排队发给幕僚长会话，摘要用中文事件名', async () => {
+  const fake = fakeHost();
+  const f = await notifierFixture('paseo-agent', fake.host);
+  try {
+    await f.notifier.send('main_finalized', { agentId: 'main', ok: true }, 'finalize:main:2702:ok');
+    await f.notifier.send('lb_exception', { oldAgentId: 'main', reason: 'needs_review' }, 'lb_exception:main:needs_review:recovery');
+    assert.equal(fake.sent.length, 2);
+    assert.equal(fake.sent[0]!.agentId, 'chief-new');
+    assert.equal(fake.sent[0]!.text.split('\n')[0], '【升级通知】主会话收尾 · 主机 macmini');
+    assert.equal(fake.sent[1]!.text.split('\n')[0], '【升级通知】换号异常 · 主机 macmini · 原因：needs_review');
+    assert.equal(fake.sent[0]!.messageId, 'finalize:main:2702:ok');
+    assert.deepEqual(await f.outbox(), []);
+  } finally { await f.done(); }
+});
+
+test('收尾与容量通知器：发送报错按结果未知处理，不重发；找不到目标留在队列重试；webhook 通道不走幕僚长通道', async () => {
+  const failing = await notifierFixture('paseo-agent', fakeHost({ send: async () => { throw new Error('SEND_FAILED'); } }).host);
+  try {
+    await failing.notifier.send('capacity', { available: 1 }, 'capacity:1');
+    assert.deepEqual(await failing.outbox(), [], '结果未知：移出队列');
+    const unknown = (await failing.audits()).find(a => a.phase === 'delivery-unknown')!;
+    assert.deepEqual({ event: unknown.event, reason: unknown.reason }, { event: 'capacity', reason: 'send-failed' });
+  } finally { await failing.done(); }
+  const missing = await notifierFixture('paseo-agent', fakeHost({ agents: async () => [] }).host);
+  try {
+    await missing.notifier.send('main_migrated', { oldAgentId: 'a' }, 'main_migrated:a::1');
+    assert.equal((await missing.outbox()).length, 1, '已知没有发送：留在队列中退避重试');
+    assert.ok((await missing.audits()).some(a => a.phase === 'delivery-failed'));
+  } finally { await missing.done(); }
+  const webhook = await notifierFixture('webhook', fakeHost().host);
+  try {
+    await webhook.notifier.send('capacity', { available: 1 }, 'capacity:2');
+    assert.deepEqual(webhook.opened, [], 'webhook 通道不打开幕僚长通道');
+    assert.ok((await webhook.audits()).some(a => a.phase === 'delivery-failed'), '没有配置 webhook：按改动前的行为记投递失败');
+  } finally { await webhook.done(); }
+});
