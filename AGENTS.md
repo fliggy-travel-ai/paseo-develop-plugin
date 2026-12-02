@@ -11,7 +11,7 @@
 
 ## 需求与复盘
 
-需求、缺陷和复盘改进都在本仓库开 Issue。PR、提交和方案关联同一个本仓库 Issue。复盘按 [retro 技能](.agents/skills/retro/SKILL.md)记录。
+需求、缺陷和复盘改进都在本仓库开 Issue。PR、提交和方案关联同一个本仓库 Issue。插件需求收尾时，按 [retro 技能](.agents/skills/retro/SKILL.md)生成复盘页；复盘提出的改进在本仓库开 Issue 跟踪，不写到其他仓库。
 
 修改外部接口时，在本仓库 Issue 写明影响，并在 DSH 开 Issue 通知消费方。消费方包括：
 
