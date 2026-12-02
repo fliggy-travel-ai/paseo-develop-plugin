@@ -47,6 +47,8 @@ export async function createNotifier(machine: LoadedMachineConfig, directory: st
     if (agentChannel) {
       try { await agentChannel(notice); }
       catch (error) {
+        // 只记录的事件（例如来自幕僚长自己）不是投递失败。
+        if ((error as { suppressed?: boolean })?.suppressed) throw error;
         failed('paseo-agent', error);
         if (error instanceof AgentChannelError && error.unknown) throw Object.assign(Error(error.message), { suppressed: true, phase: 'delivery-unknown', reason: error.agentFailure });
         throw error;
