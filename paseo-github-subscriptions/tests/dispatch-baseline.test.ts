@@ -25,7 +25,7 @@ test('首次启动以已有主会话为基线，新增主会话自动收尾，RP
   const context = {
     stateDirectory: root, services: { daemon: { ready: async () => ({ client, paseo: { agents: { list: async () => ({ subscription }) } } }) } },
     machine: { machine: null, section: () => ({ ok: true, value: ESCALATION_FALLBACK }) },
-    server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn), addHook: () => () => {} }, fail: (error: unknown) => { throw error; },
+    server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn), addHook: () => () => {} }, alert: () => {}, fail: (error: unknown) => { throw error; },
   };
   const cleanup = dispatchFinalizeModule.register(context as never) as () => Promise<void>;
   try {

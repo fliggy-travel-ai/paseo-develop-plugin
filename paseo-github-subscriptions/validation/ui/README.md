@@ -23,7 +23,7 @@ python3 make_gifs.py
 
 GIF 生成需要 Python Pillow 和 macOS 的黑体字体。验收脚本以当前目录为根目录，必须从本目录执行。验收脚本复用名为 `ghsub-ui-fixture-preview` 的专用 TaskSpace；已结束的用户空间不应自动接管。脚本会重建 `out/` 并覆盖旧证据，因此需要保留旧报告时先另存。
 
-手动入口可带查询参数，例如 `?scene=shadow&layout=compact&theme=dark&route=screen:main`。主屏幕用 `route=screen:main`，主会话用 `route=agent:agent-main`。`escalation=chief|chief-missing|webhook` 打开升级通知模块并切换投递通道（幕僚长找到、找不到、webhook），配合 `route=screen%3Amain%3Fpage%3Danswer%26drawer%3Descalation` 直接打开升级通知编辑面板。所有订阅和令牌操作都针对夹具。
+手动入口可带查询参数，例如 `?scene=shadow&layout=compact&theme=dark&route=screen:main`。主屏幕用 `route=screen:main`，主会话用 `route=agent:agent-main`。`escalation=chief|chief-missing|webhook` 打开升级通知模块并切换投递通道（幕僚长找到、找不到、webhook），配合 `route=screen%3Amain%3Fpage%3Danswer%26drawer%3Descalation` 直接打开升级通知编辑面板。`notifyAlert=finalize|recovered|off` 让收尾和容量模块运行：`finalize` 时两个模块都报告连续投递失败，页面顶部显示两条告警；`recovered` 时没有告警；`off` 时收尾模块在本机设置中已关闭，只显示容量模块的告警。所有订阅和令牌操作都针对夹具。
 
 ## 证据与范围
 

@@ -368,4 +368,7 @@ try {
   await writeFile(join(evidenceDirectory, 'latest-result.json'), JSON.stringify(result, null, 2));
   await writeFile(join(evidenceDirectory, 'plugin-logs.json'), JSON.stringify(pluginLogs, null, 2));
 }
-process.exitCode = failure || failures.length ? 1 : 0;
+// 失败项：中途停止的那一项，加上记为缺陷后继续执行的各项。中途停止时，后面的检查没有执行。
+const failedCount = (failure ? 1 : 0) + failures.length;
+console.log(`联调结束：通过 ${checks.length} 项，失败 ${failedCount} 项${failure ? '（在第一个失败项停止，后面的检查没有执行）' : ''}。`);
+process.exitCode = failedCount ? 1 : 0;

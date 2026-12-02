@@ -48,6 +48,8 @@ export class FakeDaemon {
   heartbeats = new Map<string, Heartbeat[]>();
   /** 在等额度的会话；默认为空，预览用 ?quota= 打开。 */
   quotaWaits: QuotaWait[] = [];
+  /** 模块告警（例如收尾通知连续投递失败）。与服务端一致：只在模块运行时返回。 */
+  moduleAlerts: Record<string, string> = {};
   private heartbeatSeq = 1;
   state: Snapshot;
   defaults: DefaultsSnapshot = {
@@ -331,7 +333,7 @@ export class FakeDaemon {
         return {
           instance: { role: 'main', legacy: false },
           config: { path: this.machineSettings.configPath, source: 'file', errors: [] },
-          modules: this.machineSettings.modules.map(m => ({ id: m.id, label: m.label, state: m.state })),
+          modules: this.machineSettings.modules.map(m => ({ id: m.id, label: m.label, state: m.state, ...(m.state === 'running' && this.moduleAlerts[m.id] ? { alert: this.moduleAlerts[m.id] } : {}) })),
         };
       case 'machine.settings.snapshot':
         return this.machineSettings;

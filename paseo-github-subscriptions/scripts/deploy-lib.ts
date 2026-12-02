@@ -66,31 +66,49 @@ export function parseDeployArgs(argv: readonly string[], home: string, env: Read
 
 export const RESUME_PROMPT = '插件重载打断了上一轮，请从中断处继续。';
 
-/** 发送继续消息的结果：sent = 命令成功返回；unknown = 命令失败或输出读不懂，不能确认是否已送达。 */
-export type ResumeSend = 'sent' | 'unknown';
+/**
+ * 发一次继续消息的结果：
+ * - sent：命令成功返回，输出确认已接收；
+ * - not-sent：确定没送达：命令连不上守护进程，或守护进程回复没有接收这条消息；
+ * - unknown：结果未知：请求已发出但等回复超时、连接中途断开，或输出读不懂。
+ */
+export type ResumeSend = 'sent' | 'not-sent' | 'unknown';
+/** 一次发送。reason 是报错的第一行，不含消息内容。 */
+export interface SendAttempt { result: ResumeSend; reason?: string }
 
 /**
  * 每个记下的会话的处理结果：
  * - resumed：已发送，读回在运行；
  * - sent-not-running：已发送，读回期间未见运行（可能很快结束，也可能没收到）；
+ * - not-sent：确定没送达，重发一次后仍确定没送达；
  * - unknown：发送结果未知，没有重发；
+ * - provider-not-ready：重载后等待期内 Provider 没有恢复可用，不发送；
  * - still-running：重载后仍在运行，没有被打断，不发送；
  * - missing：重载后读不到这个会话，不发送；
  * - skipped：插件没有运行，不发送，留给人工处理；
  * - finished-before-reload：第一次记下时在运行，重载前再读时已自己结束本轮，不发送。
  */
-export type ResumeOutcome = 'resumed' | 'sent-not-running' | 'unknown' | 'still-running' | 'missing' | 'skipped' | 'finished-before-reload';
-export interface ResumeResult { agent: AgentRow; outcome: ResumeOutcome }
+export type ResumeOutcome = 'resumed' | 'sent-not-running' | 'not-sent' | 'unknown' | 'provider-not-ready' | 'still-running' | 'missing' | 'skipped' | 'finished-before-reload';
+export interface ResumeResult { agent: AgentRow; outcome: ResumeOutcome; attempts?: SendAttempt[] }
 
 export const RESUME_OUTCOME_TEXT: Record<ResumeOutcome, string> = {
   resumed: '已发送继续消息，读回已恢复运行',
   'sent-not-running': '已发送继续消息，读回期间未见运行，请人工查看',
+  'not-sent': '继续消息确定没送达，重发一次仍没送达，请人工查看',
   unknown: '发送结果未知，没有重发，请人工查看',
+  'provider-not-ready': 'Provider 在等待时间内没有恢复可用，未发送，请人工查看',
   'still-running': '重载后仍在运行，没有被打断，未发送',
   missing: '重载后读不到这个会话，未发送，请人工查看',
   skipped: '插件没有运行，未发送，请人工处理',
   'finished-before-reload': '重载前已自己结束本轮，未发送',
 };
+
+const SEND_RESULT_TEXT: Record<ResumeSend, string> = { sent: '已发送', 'not-sent': '确定没送达', unknown: '结果未知' };
+
+/** 一个会话的发送记录，例如“第 1 次确定没送达（原因）；第 2 次已发送”。没有发送时返回空串。 */
+export function describeAttempts(attempts: readonly SendAttempt[] | undefined): string {
+  return (attempts ?? []).map((attempt, index) => `第 ${index + 1} 次${SEND_RESULT_TEXT[attempt.result]}${attempt.reason ? `（${attempt.reason}）` : ''}`).join('；');
+}
 
 /**
  * 重载命令前再读一次会话。只记下这时仍在运行的会话（包括第一次读取后才开始运行的）；
@@ -126,8 +144,8 @@ export function splitAfterReload(recorded: readonly AgentRow[], after: readonly 
   return { interrupted, stillRunning, missing };
 }
 
-/** `paseo agent send --no-wait --json` 的输出。只有成功返回且输出中的 agentId 与目标一致才算已发送。 */
-export function classifySendOutput(agentId: string, stdout: string | null): ResumeSend {
+/** `paseo agent send --no-wait --json` 成功返回时的输出。只有输出中的 agentId 与目标一致且状态表示已接收，才算已发送。 */
+export function classifySendOutput(agentId: string, stdout: string | null): 'sent' | 'unknown' {
   if (stdout === null) return 'unknown';
   try {
     const parsed = JSON.parse(stdout) as { agentId?: unknown; status?: unknown };
@@ -135,21 +153,52 @@ export function classifySendOutput(agentId: string, stdout: string | null): Resu
   } catch { return 'unknown'; }
 }
 
+/** 连接守护进程阶段或参数检查的错误码：请求没有发出。 */
+const NOT_SENT_CODES = new Set(['DAEMON_UNREACHABLE', 'AUTH_REQUIRED', 'AUTH_FAILED', 'TARGET_AMBIGUOUS', 'MISSING_AGENT_ID', 'MISSING_PROMPT', 'CONFLICTING_PROMPT_INPUT']);
+/** 请求发出后没有拿到可用的回复：等回复超时、连接中途断开、回复格式不对。守护进程可能已接收。 */
+const UNKNOWN_PATTERNS = [/Timeout waiting for message/i, /Transport closed/i, /client (is )?closed/i, /WebSocket closed/i, /socket was closed/i, /stream was closed/i, /validation fail/i];
+
+/**
+ * `paseo agent send --json` 失败时，标准错误中是 `{"error":{"code","message"}}`。
+ * - 确定没送达：连接阶段的错误码；SEND_FAILED 中守护进程回复不接收（例如找不到会话）；连接没建立就超时；守护进程对这个请求回复错误（报错带 `requestType=`）。
+ * - 结果未知：等回复超时、连接中途断开、回复格式不对、其他错误码，或报错读不懂。
+ * 依据：Paseo 0.18.2 的守护进程把排队消息放进队列后才回复“已接收”；回复“不接收”时消息没有进入队列。
+ */
+export function classifySendError(stderr: string | null | undefined): SendAttempt {
+  let error: { code?: unknown; message?: unknown } | undefined;
+  try { error = (JSON.parse(stderr ?? '') as { error?: typeof error }).error; } catch { /* 读不懂，按结果未知 */ }
+  if (!error || typeof error !== 'object') return { result: 'unknown', reason: '报错读不懂' };
+  const code = typeof error.code === 'string' ? error.code : '';
+  const message = typeof error.message === 'string' ? error.message.split('\n')[0]!.slice(0, 200) : '';
+  const reason = [code, message].filter(Boolean).join('：') || '报错读不懂';
+  if (NOT_SENT_CODES.has(code)) return { result: 'not-sent', reason };
+  if (UNKNOWN_PATTERNS.some(pattern => pattern.test(message))) return { result: 'unknown', reason };
+  if (code === 'SEND_FAILED' || message.includes('requestType=')) return { result: 'not-sent', reason };
+  return { result: 'unknown', reason };
+}
+
+/** `paseo provider ls --json` 的一行。 */
+export interface ProviderRow { provider: string; status: string }
+
 export interface ResumePort {
   listAgents(): Promise<AgentRow[]>;
-  /** 发一次消息。抛错或输出读不懂时返回 unknown，调用方不重发。 */
-  send(agentId: string, prompt: string): Promise<ResumeSend>;
+  listProviders(): Promise<ProviderRow[]>;
+  /** 发一次消息。抛错时按结果未知处理。 */
+  send(agentId: string, prompt: string): Promise<SendAttempt>;
   sleep(ms: number): Promise<void>;
 }
 
-export interface ResumeTiming { settleMs: number; confirmMs: number; pollMs: number }
-export const DEFAULT_RESUME_TIMING: ResumeTiming = { settleMs: 30_000, confirmMs: 60_000, pollMs: 2_000 };
+export interface ResumeTiming { settleMs: number; readyMs: number; confirmMs: number; pollMs: number }
+export const DEFAULT_RESUME_TIMING: ResumeTiming = { settleMs: 30_000, readyMs: 120_000, confirmMs: 60_000, pollMs: 2_000 };
+
+const providerOf = (agent: AgentRow) => agent.provider.split('/')[0]!;
 
 /**
  * 重载后让被打断的会话继续：
  * 1. 读回记下的会话，等它们不在运行（最多 settleMs）；到时仍在运行的不算被打断。
- * 2. 被打断的会话各发一次 RESUME_PROMPT，结果未知时不重发。
- * 3. 读回已发送的会话，最多等 confirmMs，看到运行即算已恢复。
+ * 2. 等被打断会话的 Provider 在 `paseo provider ls` 中为 available（最多 readyMs）。到时没有恢复可用的 Provider，其会话不发送。
+ * 3. 被打断的会话各发一次 RESUME_PROMPT。确定没送达时，读回会话仍不在运行就重发一次；结果未知时不重发。
+ * 4. 读回已发送的会话，最多等 confirmMs，看到运行即算已恢复。
  */
 export async function resumeInterruptedAgents(recorded: readonly AgentRow[], port: ResumePort, timing: ResumeTiming = DEFAULT_RESUME_TIMING): Promise<ResumeResult[]> {
   if (!recorded.length) return [];
@@ -161,16 +210,42 @@ export async function resumeInterruptedAgents(recorded: readonly AgentRow[], por
   const results = new Map<string, ResumeResult>();
   for (const agent of split.stillRunning) results.set(agent.id, { agent, outcome: 'still-running' });
   for (const agent of split.missing) results.set(agent.id, { agent, outcome: 'missing' });
+
+  const needed = new Set(split.interrupted.map(providerOf));
+  const ready = new Set<string>();
+  for (let waited = 0; needed.size; waited += timing.pollMs) {
+    let rows: ProviderRow[] = [];
+    try { rows = await port.listProviders(); } catch { /* 读不到时继续等 */ }
+    for (const row of rows) if (needed.has(row.provider) && row.status === 'available') ready.add(row.provider);
+    if (ready.size === needed.size || waited >= timing.readyMs) break;
+    await port.sleep(timing.pollMs);
+  }
+
+  const sendOnce = async (agentId: string): Promise<SendAttempt> => {
+    try { return await port.send(agentId, RESUME_PROMPT); }
+    catch (error) { return { result: 'unknown', reason: error instanceof Error ? error.message.split('\n')[0] : String(error) }; }
+  };
+  const isRunning = async (agentId: string) => {
+    try { return (await port.listAgents()).some(row => row.id === agentId && row.status === 'running'); }
+    catch { return false; }
+  };
   const sent = new Set<string>();
   for (const agent of split.interrupted) {
-    let outcome: ResumeSend;
-    try { outcome = await port.send(agent.id, RESUME_PROMPT); } catch { outcome = 'unknown'; }
-    if (outcome === 'sent') sent.add(agent.id);
-    results.set(agent.id, { agent, outcome: outcome === 'sent' ? 'sent-not-running' : 'unknown' });
+    if (!ready.has(providerOf(agent))) { results.set(agent.id, { agent, outcome: 'provider-not-ready' }); continue; }
+    const attempts = [await sendOnce(agent.id)];
+    if (attempts[0]!.result === 'not-sent') {
+      await port.sleep(timing.pollMs);
+      // 会话已在运行时说明消息其实到了，或别人已让它继续，不重发。
+      if (await isRunning(agent.id)) { results.set(agent.id, { agent, outcome: 'resumed', attempts }); continue; }
+      attempts.push(await sendOnce(agent.id));
+    }
+    const last = attempts[attempts.length - 1]!.result;
+    if (last === 'sent') sent.add(agent.id);
+    results.set(agent.id, { agent, outcome: last === 'sent' ? 'sent-not-running' : last, attempts });
   }
   for (let waited = 0; sent.size; waited += timing.pollMs) {
     for (const agent of await port.listAgents()) {
-      if (sent.has(agent.id) && agent.status === 'running') { sent.delete(agent.id); results.set(agent.id, { agent: results.get(agent.id)!.agent, outcome: 'resumed' }); }
+      if (sent.has(agent.id) && agent.status === 'running') { sent.delete(agent.id); results.set(agent.id, { ...results.get(agent.id)!, outcome: 'resumed' }); }
     }
     if (!sent.size || waited >= timing.confirmMs) break;
     await port.sleep(timing.pollMs);

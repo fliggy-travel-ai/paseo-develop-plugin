@@ -8,7 +8,8 @@
  * 1. 从 `--ref` 用 git archive 导出 paseo-github-subscriptions 到临时目录；
  * 2. 写角色文件 shared/instance.ts 和 .deployment.json，安装运行依赖；
  * 3. 检查旧实例和新实例托管的 Provider 有没有运行中的轮次；要重载且有运行中轮次时停止，不替换目录。
- *    加 `--resume-interrupted` 时不停止：记下这些会话，重载后给被打断的会话各发一次继续消息，读回并输出每个会话的结果；
+ *    加 `--resume-interrupted` 时不停止：记下这些会话；重载后等它们的 Provider 重新可用，给被打断的会话各发一次继续消息，
+ *    确定没送达的重发一次，结果未知的不重发，读回并输出每个会话的发送和确认结果；
  * 4. 旧目录改名为 `<目录>.prev-<时间>`，新目录放到位，并按修改时间从新到旧只保留最近 N 份旧备份（默认 3，可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 配置；删除失败只记警告）；
  * 5. `--install`：插件未安装时安装到这个目录；`--reload`：重载插件并检查状态。
  *
@@ -20,7 +21,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDeployArgs, assertRoleChange, classifySendOutput, describeAgent, pluginIdFor, postActivationSteps, recheckBeforeReload, providersHostedBy, prunePreviousBackups, readRoleFile, resumeInterruptedAgents, roleFileContent, runningTurns, RESUME_OUTCOME_TEXT, type AgentRow, type DeployOptions, type ResumeResult } from './deploy-lib.ts';
+import { parseDeployArgs, assertRoleChange, classifySendError, classifySendOutput, describeAgent, describeAttempts, pluginIdFor, postActivationSteps, recheckBeforeReload, providersHostedBy, prunePreviousBackups, readRoleFile, resumeInterruptedAgents, roleFileContent, runningTurns, RESUME_OUTCOME_TEXT, type AgentRow, type DeployOptions, type ProviderRow, type ResumeResult } from './deploy-lib.ts';
 import { checkScheduleHost } from './check-schedule-workspaces.ts';
 
 const PLUGIN_DIRECTORY = 'paseo-github-subscriptions';
@@ -37,16 +38,22 @@ function listAgents(options: DeployOptions): AgentRow[] {
   return JSON.parse(paseo(options, ['agent', 'ls', '-g', '--background', '--json'])) as AgentRow[];
 }
 
-/** 重载后让被打断的会话继续。发送失败或输出读不懂时记为未知，不重发。日志不记消息内容。 */
+/**
+ * 重载后让被打断的会话继续：等 Provider 重新可用再发。确定没送达的重发一次，结果未知的不重发。
+ * 日志只记会话、结果和报错的第一行，不记消息内容。
+ */
 async function resumeAfterReload(options: DeployOptions, recorded: AgentRow[], pluginRunning: boolean): Promise<ResumeResult[]> {
   if (!pluginRunning) return recorded.map(agent => ({ agent, outcome: 'skipped' as const }));
   return resumeInterruptedAgents(recorded, {
     listAgents: async () => listAgents(options),
+    listProviders: async () => JSON.parse(paseo(options, ['provider', 'ls', '--json'])) as ProviderRow[],
     send: async (agentId, prompt) => {
-      let stdout: string | null = null;
-      try { stdout = paseo(options, ['agent', 'send', agentId, '--prompt', prompt, '--behavior', 'queue', '--no-wait', '--json']); }
-      catch (error) { console.error(`给 ${agentId} 发送继续消息时出错：${(error as { stderr?: string }).stderr?.trim() || (error instanceof Error ? error.message.split('\n')[0] : String(error))}`); }
-      return classifySendOutput(agentId, stdout);
+      try { return { result: classifySendOutput(agentId, paseo(options, ['agent', 'send', agentId, '--prompt', prompt, '--behavior', 'queue', '--no-wait', '--json'])) }; }
+      catch (error) {
+        const attempt = classifySendError((error as { stderr?: string }).stderr);
+        console.error(`给 ${agentId} 发送继续消息出错，${attempt.result === 'not-sent' ? '确定没送达' : '结果未知'}：${attempt.reason}`);
+        return attempt;
+      }
     },
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
   });
@@ -55,7 +62,10 @@ async function resumeAfterReload(options: DeployOptions, recorded: AgentRow[], p
 function reportResume(results: ResumeResult[]) {
   if (!results.length) return;
   console.log(`重载前在运行的 ${results.length} 个会话：`);
-  for (const { agent, outcome } of results) console.log(`- ${describeAgent(agent)}：${RESUME_OUTCOME_TEXT[outcome]}`);
+  for (const { agent, outcome, attempts } of results) {
+    const detail = describeAttempts(attempts);
+    console.log(`- ${describeAgent(agent)}：${RESUME_OUTCOME_TEXT[outcome]}${detail ? `。发送记录：${detail}` : ''}`);
+  }
   if (results.some(result => !['resumed', 'still-running', 'finished-before-reload'].includes(result.outcome))) {
     console.error('有会话没有确认恢复，请按上面的结果人工查看。');
     if (!process.exitCode) process.exitCode = 3;

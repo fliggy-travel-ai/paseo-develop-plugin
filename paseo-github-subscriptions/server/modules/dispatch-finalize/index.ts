@@ -49,12 +49,13 @@ export const dispatchFinalizeModule: Module = {
     let baseline: Record<string, boolean> = {};
     let baselineWrite: Promise<void> = Promise.resolve();
     let subscription: { release(): Promise<unknown> } | null = null;
+    context.alert(() => notifier?.alert() ?? null);
     const start = (async () => {
       try { done = JSON.parse(await readFile(path, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
       try { pins = JSON.parse(await readFile(pinsPath, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
       let needsBaseline = false;
       try { baseline = JSON.parse(await readFile(baselinePath, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; needsBaseline = true; }
-      notifier = await createNotifier(context.machine, directory, { daemon: context.services.daemon });
+      notifier = await createNotifier(context.machine, directory, { daemon: context.services.daemon, subject: '收尾通知' });
       if (abort.signal.aborted) throw Error('模块已停止');
       const { client, paseo } = await context.services.daemon.ready();
       if (abort.signal.aborted) throw Error('模块已停止');

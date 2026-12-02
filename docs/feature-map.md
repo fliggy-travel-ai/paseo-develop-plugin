@@ -152,17 +152,17 @@
 
 - **功能**　收到收尾信号后更新主会话收尾记录，并通知总协调会话。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/dispatch-finalize/index.ts)。
-- **测试**　`dispatch-finalize.test.ts`、`dispatch-baseline.test.ts`。
-- **真机**　让测试主会话满足收尾条件，核对记录、标签和通知接收情况。
+- **测试**　`dispatch-finalize.test.ts`、`dispatch-baseline.test.ts`、`notifier-delivery-health.test.ts`。
+- **真机**　让测试主会话满足收尾条件，核对记录、标签和通知接收情况。读 `modules.status`，本模块没有 `alert`。具备隔离测试通道时，核对连续投递失败后控制台顶部出现告警、恢复送达后消失。
 - **配置**　默认关。用 `modules.dispatch.finalize` 设置。
-- **已知问题**　依赖会话角色和收尾条件。未知投递结果需人工核对。
+- **已知问题**　依赖会话角色和收尾条件。未知投递结果需人工核对。连续失败计数只在内存中，重载后清零。
 
 ## `capacity.mainSessions` · 容量与换号
 
 - **功能**　汇总主会话容量，按配置评估、迁移额度不足的会话。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/capacity/index.ts)。
-- **测试**　`capacity-snapshot.test.ts`、`capacity-migrate.test.ts`、`capacity-recovery.test.ts`。
-- **真机**　将 `capacity.snapshot` 与真实在办会话对账。只用验收会话验证启用的迁移与通知分支。
+- **测试**　`capacity-snapshot.test.ts`、`capacity-migrate.test.ts`、`capacity-recovery.test.ts`、`notifier-delivery-health.test.ts`。
+- **真机**　将 `capacity.snapshot` 与真实在办会话对账。只用验收会话验证启用的迁移与通知分支。读 `modules.status`，本模块没有 `alert`；连续投递失败告警的核对方法同 `dispatch.finalize`。
 - **配置**　默认关。区块 `capacity`。
 - **已知问题**　容量取决于可读的会话与额度信息。未知结果需读回后再决定。
 

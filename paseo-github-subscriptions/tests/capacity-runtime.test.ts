@@ -15,7 +15,7 @@ test('恢复失败时容量快照和推送继续，迁移停止并报告', async
   const handlers = new Map<string, any>();
   const ctx = { stateDirectory: dir, config: { ...CAPACITY_DEFAULT, migration: { mode: 'live' } }, machine: { section: () => ({ ok: true, value: { sourceId: 'claude-accounts' } }) },
     services: { home: dir, daemon: { ready: async () => ({ client: { fetchAgents: async () => { throw Error('offline'); } } }) } },
-    server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn) }, fail: (error: unknown) => failed.push(error) };
+    server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn) }, alert: () => {}, fail: (error: unknown) => failed.push(error) };
   const cleanup = module.register(ctx as never) as () => Promise<void>;
   try {
     for (let i = 0; i < 100 && !events.includes('lb_exception'); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -39,7 +39,7 @@ test('跳过已迁移和已归档源会话，一次迁移失败后停止使用�
     })) as never });
   const client = { fetchAgents: async () => ({ entries: agents.map(agent => ({ agent })), pageInfo: { hasMore: false } }) };
   const ctx = { stateDirectory: dir, config: { ...CAPACITY_DEFAULT, migration: { mode: 'live' } }, machine: { section: () => ({ ok: true, value: { sourceId: 'claude-accounts' } }) },
-    services: { home: dir, daemon: { ready: async () => ({ client }) } }, server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn) }, fail: () => {} };
+    services: { home: dir, daemon: { ready: async () => ({ client }) } }, server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn) }, alert: () => {}, fail: () => {} };
   const cleanup = module.register(ctx as never) as () => Promise<void>;
   try {
     for (let i = 0; i < 100 && !events.includes('lb_exception'); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -57,7 +57,7 @@ test('解除待审 RPC 读回标签与状态记录并返回自动继续原值', 
   const data = { generatedAt: new Date().toISOString(), totalCanAdd: 0, recommendedProvider: null, accounts: [], excluded: [] };
   const module = createCapacityModule({ readSnapshot: async () => data, notifier: (async () => ({ send: async (event: string) => { events.push(event); }, stop: () => {} })) as never });
   const ctx = { stateDirectory: dir, config: CAPACITY_DEFAULT, machine: { section: () => ({ ok: true, value: { sourceId: 'claude-accounts' } }) },
-    services: { home: dir, daemon: { ready: async () => ({ client }) } }, server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn) }, fail: () => {} };
+    services: { home: dir, daemon: { ready: async () => ({ client }) } }, server: { handle: (contract: { name: string }, fn: any) => handlers.set(contract.name, fn) }, alert: () => {}, fail: () => {} };
   const cleanup = module.register(ctx as never) as () => Promise<void>;
   try {
     for (let i = 0; i < 100 && !events.includes('lb_exception'); i++) await new Promise(resolve => setTimeout(resolve, 10));
