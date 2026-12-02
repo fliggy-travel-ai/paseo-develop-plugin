@@ -127,6 +127,7 @@ test('升级记录已结束：重试时不再发送，抛出只记录错误并�
   await assert.rejects(send(notice()), (e: any) => e.suppressed === true && e.phase === 'outbox-closed' && e.reason === 'session-archived');
   assert.deepEqual(state.posts, []);
   assert.deepEqual(state.records, []);
+  assert.deepEqual(state.audits, [], '没有发送，不写 delivery-attempt');
 });
 
 test('引擎：首次投递失败，会话归档后记录结束，下一次重试丢弃事件并写 outbox-closed 审计，不再重试', async () => {
@@ -147,6 +148,7 @@ test('引擎：首次投递失败，会话归档后记录结束，下一次重�
   const drop = audits.find(a => a.phase === 'outbox-closed')!;
   assert.deepEqual({ key: drop.key, event: drop.event, reason: drop.reason, attempts: drop.attempts, eventId: drop.eventId }, { key: 'err-1', event: 'error', reason: 'session-archived', attempts: 1, eventId: id });
   assert.equal(audits.some(a => a.phase === 'recorded-only'), false);
+  assert.equal(audits.filter(a => a.phase === 'delivery-attempt').length, 0, '归档后的重试不写投递尝试');
   assert.notEqual(engine.state.seen['err-1'], undefined);
   await engine.tick(at + 1_200_000);
   assert.equal(audits.filter(a => a.phase === 'outbox-closed').length, 1);

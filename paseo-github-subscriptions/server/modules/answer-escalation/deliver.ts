@@ -41,12 +41,12 @@ export function createSender(deps: DeliverDeps): (notice: Notice) => Promise<voi
   const now = deps.now ?? Date.now;
   return async notice => {
     const mode = 'live';
+    // 失败后重试前，升级记录已结束：不再发送，也不记投递尝试。
+    const closed = deps.records.closedReason(notice.id);
+    if (closed) throw Object.assign(Error(`升级记录已结束（${CLOSED_REASON_TEXT[closed]}），丢弃待投递事件`), { suppressed: true, phase: 'outbox-closed', reason: closed });
     await deps.audit({ phase: 'delivery-attempt', mode, notice });
     // 完结通知由 Paseo MCP 提供，这里只记录。
     if (notice.event === 'subagent_done') throw Object.assign(Error('完结通知由 Paseo MCP 提供，仅记录'), { suppressed: true });
-    // 失败后重试前，升级记录已结束：不再发送。
-    const closed = deps.records.closedReason(notice.id);
-    if (closed) throw Object.assign(Error(`升级记录已结束（${CLOSED_REASON_TEXT[closed]}），丢弃待投递事件`), { suppressed: true, phase: 'outbox-closed', reason: closed });
     // 排队期间置顶被取消的会话不再是主会话。
     if (notice.agentId && !deps.isMain(notice.agentId)) throw Object.assign(Error('不是主会话，记录事件'), { suppressed: true });
     if (await deps.prefilter(webhookPayload(notice))) {
