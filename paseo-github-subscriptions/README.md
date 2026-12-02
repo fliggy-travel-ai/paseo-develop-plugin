@@ -16,21 +16,45 @@
 
 新建会话额度检查默认启用。确认账号报错、代理上游查询报错、本机用户的 Claude 账号未登录或登录已过期、额度用尽时，插件拒绝创建，并列出本机额度可用且不低于阈值的 Provider ID；若本机还有已启用且未读到额度的账号，也一并标为「本机额度未知账号（允许创建）」，避免调用方误判为额度不足。任一适用窗口低于阈值但还没用完时，本机还有达标的 Provider 就拒绝创建并列出它们，没有达标的才记录警告并允许创建；低于阈值的账号常在派发后几十分钟内用尽。提示文案显示原窗口名（例如 7d），不显示 effective。Cursor 的模型族窗口及有付费余额的账号跳过百分比阈值；Antigravity 按所选模型的模型族（Gemini 与 Claude/GPT）分别判定额度，未指定模型时仅当全部模型族均耗尽才拦截；内置 `antigravity` 额度源与 `antigravity-multi` 多账号均纳入判定，且未消费满额分组返回的 `1970-01-01T00:00:00Z` 占位重置时间不当作已过期窗口过滤。API Key、外部网关和独立系统用户的 Claude 账号不做登录检查。没有可判定的额度时，插件记录警告并允许创建。检查仅用于新建会话。可在 `machine.json` 中设置 `quotaGate.minRemainingPct`（默认 `1`，范围 `0` 到 `100`）；也可以用 `quotaGate.excludeProviders` 按机器豁免部分 Provider（模式以 `*` 结尾按前缀匹配，如 `codex*` 命中 `codex` 和 `codex-2`，其余精确匹配 Provider ID；命中的 Provider 不做额度检查、不读本机额度，默认空数组检查全部）。两台主机各自保存 `machine.json`，例如只放行 Mac mini 上的 Codex 时在该机写入 `"excludeProviders": ["codex*"]`。也可以在「开发自动化 → Provider 与账号」的「新建会话额度检查」卡片中选择本机某个 Provider，单独「停止拦截」或「恢复拦截」：保存立即生效、不需要重载插件；恢复被 `codex*` 之类通配模式放行的 Provider 时，模式会按本机现有 Provider 展开成精确项。或在 `modules` 中设置 `"providers.quotaGate": false` 整体关闭。修改后重载插件生效。
 
-Provider 额度查询工具模块（`providers.quotaTool`）默认启用，通过 `agent.open.before` 向会话注入只读 MCP 工具 `provider_quotas`，并注册只读 RPC `providers.quotas.local` 与 `providers.quotas.fleet`。调用方无需指定主机，也不提供 `minRemainingPct` 参数（共享窗口低于 `1%` 判为 `blocked`，`1%` 及以上判为 `ok`）：工具并行采集本机与所有已配对在线主机的 Provider 额度、magpie 代理上游池及运行中会话数，离线或查询失败的主机显式报错；所有账号按不透明哈希键 `accountKey`（不含明文邮箱或凭据，身份无法确认时按主机隔离）跨主机去重。默认隐藏不可用/已耗尽账号与同一账号下的不可用主机条目（传 `includeUnavailable: true` 可查看全部）。MCP 工具 `provider_quotas` 返回高压缩 Markdown 表格（顶部一行给出主机别名 `H1`/`H2` 对应的 `serverId` 与状态，下表按推荐度列出账号并省略冗余标记，不附带冗余 JSON）；RPC `providers.quotas.fleet` 保留结构化 JSON 供脚本和程序调用。可在 `machine.json` 的 `modules` 中设置 `"providers.quotaTool": false` 关闭。
+Provider 额度查询工具模块（`providers.quotaTool`）默认启用，通过 `agent.open.before` 向会话注入只读 MCP 工具 `provider_quotas`，并注册只读 RPC `providers.quotas.local` 与 `providers.quotas.fleet`。调用方无需指定主机，也不提供 `minRemainingPct` 参数（共享窗口低于 `1%` 判为 `blocked`，`1%` 及以上判为 `ok`）：工具并行采集本机与所有已配对在线主机的 Provider 额度、magpie 代理上游池及运行中会话数，离线或查询失败的主机显式报错；所有账号按不透明哈希键 `accountKey`（不含明文邮箱或凭据，身份无法确认时按主机隔离）跨主机去重。默认隐藏不可用/已耗尽账号与同一账号下的不可用主机条目（传 `includeUnavailable: true` 可查看全部）。输出格式、参数和额度来源见 [Provider 额度查询](docs/provider-quotas.md)。在 `machine.json` 的 `modules` 中设置 `"providers.quotaTool": false` 可关闭。
 
 实现使用 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol` 的 0.18.2 版本。清单使用最低版本要求 `>=0.18.0`：Antigravity 多账号模块套用 0.18 内置 Antigravity Provider 的 ACP 实现（`runAcpProvider` 与按模型读取思考等级 `perModelThinkingOptions`），旧版本没有这套行为。已用 Paseo 0.18.2（应用与 npm 包同版本）检查实际构建和加载；后续版本的接口兼容性仍需实测。
 
 核对过的 npm 0.15.0–0.15.3 未提供在线文档所示的 subscription API。因此客户端通过一个共用 store 每五秒读取一次 snapshot RPC。胶囊和侧边栏共用刷新，不要求用户打开插件页面。客户端使用 React Native 原语；TypeScript 不引入 DOM 库。
 
-本地目录安装需要先准备依赖，然后在目标机器安装。以下命令会改变所选守护进程的插件配置，应只在确定安装目标后执行：
+### 安装与更新
+
+本机需要 Git、Node 和 npm。核对目标提交的 `paseo-plugin.json` 与正在运行的 Paseo 版本。确认 Paseo 配置的全局 `pluginsEnabled` 为 `true`。应用内置 CLI 位于 `/Applications/Paseo.app/Contents/Resources/bin/paseo`。
+
+单机首次安装使用 `compat` 角色。从干净检出部署 `origin/main` 上的提交：
 
 ```sh
-cd paseo-github-subscriptions
+gh repo clone fliggy-travel-ai/paseo-develop-plugin
+cd paseo-develop-plugin/paseo-github-subscriptions
+git checkout --detach origin/main
 npm ci --ignore-scripts
-paseo plugin install "$PWD"
+node --experimental-strip-types scripts/deploy.ts --role compat --ref HEAD --install --reload
 ```
 
-macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app/Contents/Resources/bin/paseo`。两台机器分别安装和设置。插件默认启用影子模式。Mac Mini 与 MacBook 已完成生产安装和插件热更新，并通过 snapshot RPC 核对；生产守护进程未重启。安装与验收证据见 `validation/production-hotfix-20261106.json` 和 `validation/gh-comment-guidance-20261106.json`。
+现有安装更新时，先按[部署技能](../.agents/skills/plugin-deployment/SKILL.md)读取当前角色并试运行。两台 Mac 各装一份并保持提交一致，以便跨主机查询、语音、在场判定和待办汇总。默认安装目录是 `~/.paseo/local-plugins/github-subscriptions`。脚本保留本机配置和旧版本备份。安装后用 `paseo plugin ls` 核对状态，失败时读 `paseo plugin logs github-subscriptions`。按[验证技能](../.agents/skills/plugin-verification/SKILL.md#5-github-订阅问答待办心跳定时任务与容量)核对心跳面板，再按[功能地图](../docs/feature-map.md)验证已启用功能。
+
+在 Paseo 侧栏打开「开发自动化」。问答模式、网页版 Claude、升级通知和子会话免提醒可在相应卡片设置。模块开关保存在本机 `machine.json` 的 `modules` 中。模块按[功能地图](../docs/feature-map.md)的默认值加载。直接改文件后运行 `paseo plugin reload github-subscriptions`，再调用 `modules.status` 核对。需要网页版权限、分组或额度时，按[浏览器扩展说明](browser-extension/README.md)安装和配对。GitHub 订阅默认启用影子模式，先核对记录，再由用户决定何时送达。
+
+### 新建会话默认设置
+
+确需设置 Provider 的会话默认权限与速度时，在插件源码目录运行：
+
+```sh
+node scripts/configure-provider-defaults.mjs
+```
+
+脚本备份 `~/.paseo/github-subscriptions/machine.json`，保留其他配置，合并 `agentDefaults` 并启用 `modules.providers.defaults`。可以传第一个参数指定离线验证文件。发现更具体的规则时，脚本保留该规则并提示检查顺序。多次运行只保留一份相同规则和最近五份备份。
+
+- Codex 使用 `full-access` 和 `priority`，移除 `fast_mode`。
+- Claude 使用 `bypassPermissions`，可替换默认 `auto` 或 `default`。
+- OpenCode 和 GLM 启用 `auto_accept`。Qoder 使用 `yolo` 和 `auto_accept`。
+
+脚本只写配置文件。授权修改后重载插件，创建测试会话，核对模式、速度和自动接受选项。Grok 的权限由自己的 `~/.grok/config.toml` 中 `[ui].permission_mode` 控制。设置 `always-approve` 后用临时文件测试确认，Paseo 的模式数为 0 时也要以实际执行为准。
 
 ## 事件与送达
 
@@ -65,7 +89,7 @@ macOS 应用内置 CLI 可能不在 PATH，其位置为 `/Applications/Paseo.app
 
 令牌保存前请求 GitHub `/user` 验证。请求仅发往 `api.github.com`，拒绝重定向、跨主机分页和 `/notifications`。客户端令牌输入为密文，保存成功后清空；RPC 快照、日志、状态文件不包含令牌。令牌文件本身是权限受限的本机文件，未声称由系统钥匙串加密。
 
-## 模块、机器配置和两个实例（#1737）
+## 模块、机器配置和两个实例
 
 服务端入口 `index.server.ts` 只做组装：读机器配置，建共享守护进程连接和服务，注册模块。
 

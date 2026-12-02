@@ -4,9 +4,9 @@
 
 | 模块 | 职责 | 代码 |
 |---|---|---|
-| `taskOverview.sessions` | 采集本机会话事实，提供主机间 RPC | `server/modules/task-overview-sessions/` |
-| `taskOverview.registry` | 三个会话工具、需求文件、推导视图、事件、界面 RPC 和订阅、合并请求状态 | `server/modules/task-overview-registry/` |
-| `taskOverview.alerts` | 给主会话发告警，「需要你」进入人工待办并播报 | `server/modules/task-overview-alerts/` |
+| `taskOverview.sessions` | 采集本机会话事实，提供主机间 RPC | [`server/modules/task-overview-sessions/`](../server/modules/task-overview-sessions/index.ts) |
+| `taskOverview.registry` | 三个会话工具、需求文件、推导视图、事件、界面 RPC 和订阅、合并请求状态 | [`server/modules/task-overview-registry/`](../server/modules/task-overview-registry/index.ts) |
+| `taskOverview.alerts` | 给主会话发告警，「需要你」进入人工待办并播报 | [`server/modules/task-overview-alerts/`](../server/modules/task-overview-alerts/index.ts) |
 
 契约和推导纯函数在 `shared/task-overview*.ts`。
 
@@ -37,6 +37,12 @@
 - 总协调会话只读，不能登记。
 - `task_overview_register` 和 `task_overview_update` 要求 `role=main`。
 - 三个工具都要求能取到需求键：取 `need` 标签，没有时取 `issue` 标签，只认纯数字。需求键不在工具输入中，所以主会话只能写自己的需求。
+
+### 云端会话
+
+云端转发程序代理本机 Paseo MCP。云端主会话是否能看到并调用这三个工具，仍待真机确认。工具缺失或超时时，使用 Paseo MCP 的 `get_agent_status` 读取会话事实。写入要求 `role=main`。由相同 `need` 的 Mac `role=delivery` 会话代写，需新增授权规则并通过真机验收后才可使用。
+
+云端时间线没有待办清单，卡片显示「这个会话没有待办清单」。
 
 ## 3. 需求文件
 

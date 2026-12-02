@@ -20,7 +20,7 @@ description: 开发自动化插件每次改动、部署或 Paseo 升级后做真
 2. **确认代码已真实上线**：每台主机核对 `~/.paseo/local-plugins/github-subscriptions/.deployment.json` 的 `commit` 等于目标提交，且 `paseo plugin logs github-subscriptions` 在本次重载之后没有模块注册失败或未捕获错误。
 3. **核对模块运行状态**：在安装目录运行 `node --import ./tests/resolve-js-to-ts.mjs --experimental-strip-types scripts/rpc.ts modules.status '{}'`，确认本次涉及的模块处于运行状态且无配置报错。
 4. **执行受影响模块的端到端验收**：按下方「按模块验收矩阵」在两台主机分别执行真实查询或触发操作，核对**实际业务输出**。
-5. **留存验收记录**：把主机、提交号、执行的命令、通过判据和脱敏结果摘要写入 PR 描述或 DSH 需求 Issue（不写邮箱、令牌、真实主机地址和个人路径）。
+5. **留存验收记录**：把主机、提交号、执行的命令、通过判据和脱敏结果摘要写入 PR 描述或本仓库 Issue（不写邮箱、令牌、真实主机地址和个人路径）。
 
 ## 按模块验收矩阵
 
@@ -65,6 +65,8 @@ description: 开发自动化插件每次改动、部署或 Paseo 升级后做真
 
 - 除 `modules.status` 外，运行 `scripts/rpc.ts <模块快照方法> '{}'` 核对状态字段与目标行为一致；
 - 涉及跨主机转发的功能（问答在场判定、待办总览、停滞会话、侧栏状态），必须核对两台主机部署的提交号相同，并在发起端验证远端数据已真实汇聚。
+
+**心跳面板**：核对 `modules.status` 中 `heartbeats` 为运行中。用 Command Center 搜索「打开心跳面板」。在测试会话运行 `paseo heartbeat create` 或调用 `create_heartbeat`，确认面板和输入框旁的气泡显示本次心跳。等一次触发并核对会话收到提示。记录可见结果和触发时间。
 
 ### 6. 主会话任务概览
 
