@@ -130,6 +130,7 @@ Claude 会话额度用尽后，输入框上方出现额度标签，例如“额�
   - `glm`（GLM Coding Plan 额度）：读取会话或 Provider `env.XDG_CONFIG_HOME`、进程环境变量 `XDG_CONFIG_HOME`（默认 `~/.config`）下的 `<XDG_CONFIG_HOME>/glm-acp-agent/credentials.json` 中的 `z_ai_api_key`。
   - `qoder`（Qoder 额度）：调用 Provider `command[0]` 或 `~/.local/bin/qodercli`（以 `--sdk` 协议运行，传入 Provider `env.HOME` 或系统主目录）。
   - `opencode-token-switch`（OpenCode TokenHub 额度）：只读打开 `<HOME>/.token-switch/token-switch.db`（SQLite）、读取 `env.OPENCODE_CONFIG` 或 `<XDG_CONFIG_HOME|~/.config>/opencode/opencode.json`、读取 `~/.paseo/token-hub-browser.json` 并通过 `~/.local/bin/ego-browser` 查询同账号共享额度，脱敏后的观测时间缓存在 `~/.paseo/cache/provider-quotas-usage-source/`。
+  - `magpie`（Magpie 代理池额度）：从 `~/.paseo/config.json` 发现未停用且指向本机回环 Magpie 地址的 Provider（按环境变量或 Claude/Codex/Pi 配置解析），直连只读请求本机 `/v1/magpie/quotas` 汇总池子总余额与各上游 Key 余额（不读取密钥文件）。
 
 ## 新建会话额度拦截与跨主机查询
 

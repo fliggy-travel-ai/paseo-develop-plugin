@@ -135,7 +135,8 @@
       "codex-multi",
       "qoder",
       "glm",
-      "opencode-token-switch"
+      "opencode-token-switch",
+      "magpie"
     ],
     "hideBuiltin": [
       "codex",
