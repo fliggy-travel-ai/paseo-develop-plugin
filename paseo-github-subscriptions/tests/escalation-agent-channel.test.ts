@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentChannelError, agentMessage, createAgentChannel, pickTarget, withoutSelf, type AgentChannelHost, type TargetAgent, type TargetWorkspace } from '../server/modules/answer-escalation/agent-channel.ts';
+import { AgentChannelError, agentMessage, compactPayload, createAgentChannel, pickTarget, withoutSelf, type AgentChannelHost, type TargetAgent, type TargetWorkspace } from '../server/modules/answer-escalation/agent-channel.ts';
 import { DEFAULT_ESCALATION_TARGET, EscalationSectionSchema } from '../server/modules/answer-escalation/config.ts';
 import { createSender } from '../server/modules/answer-escalation/deliver.ts';
+import { webhookPayload } from '../server/modules/answer-escalation/webhook.ts';
 import { DeliveryHealth, deliveryFailureOf } from '../server/modules/answer-escalation/delivery-health.ts';
 import { EscalationRuntime } from '../server/modules/answer-escalation/runtime.ts';
 import { Engine, emptyState, type Notice } from '../server/notify/engine.ts';
@@ -59,14 +60,15 @@ test('找目标：只取带工作区标签、未归档的工作区中标签匹�
   assert.equal(pickTarget({ workspaceLabel: '不存在', agentLabels: { role: 'coordinator' } }, workspaces, agents), null);
 });
 
-test('消息：第一行中文摘要（事件、来源会话、需求号、主机、问题），之后是与 webhook 相同的结构化负载', () => {
+test('消息：第一行中文摘要（事件、来源会话、需求号、主机、问题），之后是精简的结构化负载', () => {
   const text = agentMessage(notice(), id => id === 'main' ? '2702' : null);
   const [first] = text.split('\n');
   assert.equal(first, '【升级通知】提问 · 来源：订单开发 · 需求 #2702 · 主机 macbook · 是否合并到 master？');
   const payload = JSON.parse(text.slice(text.indexOf('{')));
   assert.equal(payload.event, 'asked');
   assert.equal(payload.schemaVersion, 1);
-  assert.equal(payload.paseo_agent_id, 'main');
+  assert.equal(payload.agentId, 'main');
+  assert.equal(payload.paseo_agent_id, undefined);
   const merged = agentMessage(notice({ events: [notice({ id: 'a' }), notice({ id: 'b', event: 'error', title: '支付开发', questionSummary: undefined })] }));
   assert.match(merged.split('\n')[0]!, /^【升级通知】合并 2 条（提问 1、错误 1）$/);
   assert.match(merged, /- 错误 · 来源：支付开发/);
@@ -320,4 +322,50 @@ test('测试通知：paseo-agent 通道排队发给幕僚长，摘要标明测�
   try {
     assert.deepEqual(await missing.runtime.testWebhook(), { sent: false, message: '测试通知发送失败：找不到幕僚长会话（工作区标签“幕僚长”）' });
   } finally { await missing.done(); }
+});
+
+/** 与生产首条真实提问同等长度的单问提问（问题约 170 字、三个带说明的选项）。 */
+function realisticAsked(extra: Partial<Notice> = {}): Notice {
+  const question = 'AI 录入三页衔接的设计稿已发布：https://example.com/odd-pages/0123456789abcdef0123456789abcdef/index.html 。三节各三个方案，我的推荐是「统一面包屑并在入口显示待处理数」「按状态分组全部展开、待我处理置顶」「在资源详情弹窗上传后直达执行详情」。你怎么定？';
+  const options = [
+    { label: '三节都按推荐 (Recommended)', description: '三页用同款面包屑、入口带待处理数；列表按状态分组展开、每行有下一步按钮；资源详情弹窗上传、提交后直达执行详情。选定后派 A 组实现。' },
+    { label: '我在页面上逐节选好再告诉你', description: '你在审阅页底部复制选择摘要，发给我；我按你的选择派发实现。' },
+    { label: '方向不对，我补充意见', description: '用「其他」写下你想要的样子，我按意见重做原型。' },
+  ];
+  const input = { questions: [{ question, header: '录入设计稿', options, multiSelect: false, allowOther: true }] };
+  const base = notice({ title: '【商家端体验收口】【主会话】去开发者化与界面缺陷八张单', questionSummary: { text: question, questions: input.questions as never, options: options as never, recommended: [options[0]] as never }, data: { id: 'permission-1', provider: 'claude', name: 'AskUserQuestion', kind: 'question', description: options.map(o => o.label).join(' / '), title: question, input, metadata: { toolUseId: 'toolu_1' } }, ...extra });
+  return base;
+}
+
+test('精简负载：单问提问只留一份问题和选项，去掉 data、questionSummary、paseo_agent_id，不超过 1.5KB', () => {
+  const n = realisticAsked();
+  const compact = compactPayload(n);
+  const bytes = Buffer.byteLength(JSON.stringify(compact));
+  assert.ok(bytes <= 1500, `精简后 ${bytes} 字节`);
+  assert.ok(Buffer.byteLength(JSON.stringify(webhookPayload(n))) > 3 * bytes, 'webhook 负载明显更大');
+  for (const key of ['data', 'questionSummary', 'paseo_agent_id', 'features', 'provenance', 'permissionId']) assert.equal(compact[key], undefined, key);
+  for (const key of ['schemaVersion', 'event', 'agentId', 'requestId', 'answerVia', 'audience', 'correlationKey', 'at']) assert.notEqual(compact[key], undefined, key);
+  const prompts = compact.prompts as Array<Record<string, unknown>>;
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0]!.answerKey, undefined, 'answerKey 与问题相同时不重复');
+  assert.deepEqual((prompts[0]!.options as Array<{ label: string; recommended?: boolean }>).map(o => [o.label, Boolean(o.recommended)]), [['三节都按推荐 (Recommended)', true], ['我在页面上逐节选好再告诉你', false], ['方向不对，我补充意见', false]]);
+  const message = agentMessage(n, () => '2620');
+  assert.ok(Buffer.byteLength(message) < 2000, `整条消息 ${Buffer.byteLength(message)} 字节`);
+});
+
+test('精简负载：合并通知的成员同样精简；出错事件留截断到 500 字的错误摘要；其他事件的数据放在 detail', () => {
+  const merged = compactPayload(notice({ events: [realisticAsked({ id: 'a' }), notice({ id: 'b', event: 'error', agentId: 'x', data: { turnId: 't', outcome: { kind: 'failed', error: { message: '额'.repeat(800) } } } })] }));
+  const members = merged.events as Array<Record<string, unknown>>;
+  assert.equal(members.length, 2);
+  assert.equal(members[0]!.data, undefined);
+  assert.equal(members[0]!.questionSummary, undefined);
+  assert.equal((members[1]!.error as string).length, 501, '500 字加省略号');
+  assert.equal(compactPayload(notice({ event: 'error', data: { previous: 'running', status: 'error' } })).error, '会话状态：running → error');
+  assert.deepEqual(compactPayload(notice({ event: 'main_migrated', agentId: '', data: { oldAgentId: 'a', newAgentId: 'b', reason: 'five_hour' } })).detail, { oldAgentId: 'a', newAgentId: 'b', reason: 'five_hour' });
+});
+
+test('webhook 负载不受影响：仍含原始数据、问题摘要和 paseo_agent_id', () => {
+  const payload = webhookPayload(realisticAsked());
+  assert.ok(payload.data && payload.questionSummary);
+  assert.equal(payload.paseo_agent_id, 'main');
 });
