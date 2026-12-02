@@ -29,7 +29,7 @@ export interface AgentChannelDeps {
   needOf?(agentId: string): string | null;
 }
 
-export interface AgentDelivery { agentId: string; serverId: string | null }
+export interface AgentDelivery { agentId: string; serverId: string | null; title: string | null }
 
 /** 投递失败。agentFailure 计入连续失败告警；unknown 表示结果未知（可能已送达），不能重发。 */
 export class AgentChannelError extends Error {
@@ -112,7 +112,7 @@ export function createAgentChannel(deps: AgentChannelDeps): (notice: Notice) => 
       if (!outgoing) throw Object.assign(Error('事件来自幕僚长会话自己，仅记录'), { suppressed: true });
       try { await host.send(chief.id, agentMessage(outgoing, deps.needOf), notice.id); }
       catch { throw new AgentChannelError('发给幕僚长会话失败，结果未知', 'send-failed', true); }
-      return { agentId: chief.id, serverId: serverId ?? null };
+      return { agentId: chief.id, serverId: serverId ?? null, title: chief.title ?? null };
     } finally {
       await host.close?.().catch(() => {});
     }

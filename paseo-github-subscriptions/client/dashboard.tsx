@@ -547,7 +547,7 @@ function AnswerPage({ onOpenDrawer }: { onOpenDrawer(id: DrawerId): void }) {
           moduleId="answer.escalation"
           label="升级通知"
           featureEnabled={escalation?.enabled}
-          description="主会话有提问未回答时，按时段规则通知 Grok（不代答，代答由总控决定）。"
+          description={escalation?.channel === 'paseo-agent' ? '主会话有提问未回答或出错时，按时段规则通知幕僚长会话（不代答，由幕僚长决定）。' : '主会话有提问未回答时，按时段规则通知 Grok（不代答，代答由总控决定）。'}
           kv={
             escModOff ? (
               <ModuleOffHint />

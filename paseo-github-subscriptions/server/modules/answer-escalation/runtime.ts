@@ -20,7 +20,7 @@ import { loadState, saveState } from '../../notify/store.ts';
 import { DEFAULT_LOCAL_CONFIRM_KEYWORDS } from '../../questions.ts';
 import type { RuntimeSettings, EscalationSection } from './config.ts';
 import { createSender } from './deliver.ts';
-import { channelOpener, createAgentChannel } from './agent-channel.ts';
+import { channelOpener, createAgentChannel, pickTarget } from './agent-channel.ts';
 import { DeliveryHealth, deliveryFailureOf } from './delivery-health.ts';
 import { prefilter } from './prefilter.ts';
 import { QuotaAlerts, isQuotaError, postQuotaAlert, quotaWebhookConfigPath, quotaWebhookCredentials, quotaWebhookFileDir } from './quota.ts';
@@ -87,6 +87,9 @@ export class EscalationRuntime {
   private webhookCache: { at: number; value: EscalationSnapshot['webhook'] } | null = null;
   private stopped = false;
   private readonly inflight = new Set<Promise<unknown>>();
+  /** 共享连接；幕僚长通道的目标解析和测试通知用。 */
+  private handles: Pick<Awaited<ReturnType<SharedDaemon['ready']>>, 'paseo' | 'client'> | null = null;
+  private targetCache: { at: number; value: NonNullable<EscalationSnapshot['target']> } | null = null;
   /** 同一 webhook 连续投递失败的计数，达到阈值时快照 error 告警。 */
   private readonly deliveryHealth: DeliveryHealth;
 
@@ -121,6 +124,7 @@ export class EscalationRuntime {
   private async begin(attempt: Attempt): Promise<void> {
     const { paseo, client } = await this.options.daemon.ready();
     attempt.check();
+    this.handles = { paseo, client };
     const { directory, machineName, section, server } = this.options;
     const state = await loadState(this.statePath);
     attempt.check();
@@ -605,6 +609,16 @@ export class EscalationRuntime {
       provenance: 'not_applicable', questionSummary: { text: '', questions: [], options: [], recommended: [] }, needsUser: false, wake: 'none',
       coalesceWindowSeconds: 60, at: Date.now(), data: { test: true },
     } as Notice;
+    if (this.options.section.channel === 'paseo-agent') {
+      const handles = this.handles;
+      if (!handles) return { sent: false, message: '测试通知发送失败：还没有连上守护进程' };
+      try {
+        const delivered = await createAgentChannel({ target: this.options.section.target, open: channelOpener(async () => handles, this.lifetime.signal) })(notice);
+        this.deliveryHealth.clear();
+        this.targetCache = null;
+        return { sent: true, message: `测试通知已排队发给幕僚长会话（${delivered.title || delivered.agentId}）` };
+      } catch (error) { return { sent: false, message: `测试通知发送失败：${summarizeError(error)}` }; }
+    }
     try {
       await postNotice(notice, await this.credentials(), this.lifetime.signal);
       // webhook 已接受请求：连续失败的告警不再成立。
@@ -614,6 +628,37 @@ export class EscalationRuntime {
   }
 
   acknowledge(id: string) { return this.records.acknowledge(id); }
+
+  /** 幕僚长通道当前解析到的目标会话，60 秒内只查一次；webhook 通道返回 null。 */
+  private async targetStatus(): Promise<EscalationSnapshot['target']> {
+    const { channel, target } = this.options.section;
+    if (channel !== 'paseo-agent') return null;
+    if (this.targetCache && Date.now() - this.targetCache.at < WEBHOOK_CACHE_MS) return this.targetCache.value;
+    const base = { workspaceLabel: target.workspaceLabel, agentLabels: target.agentLabels };
+    const handles = this.handles;
+    let value: NonNullable<EscalationSnapshot['target']>;
+    if (!handles) value = { found: false, agentId: null, title: null, host: null, ...base, error: '还没有连上守护进程' };
+    else {
+      try {
+        const host = await channelOpener(async () => handles, this.lifetime.signal)(target.serverId);
+        let chief;
+        try { chief = pickTarget(target, await host.workspaces(), await host.agents(target.agentLabels)); }
+        finally { await host.close?.().catch(() => {}); }
+        value = { found: Boolean(chief), agentId: chief?.id ?? null, title: chief?.title ?? null, host: await this.hostName(handles.client, target.serverId), ...base, error: null };
+      } catch { value = { found: false, agentId: null, title: null, host: null, ...base, error: '连不上目标主机或读不到会话列表' }; }
+    }
+    this.targetCache = { at: Date.now(), value };
+    return value;
+  }
+
+  /** 已登记主机的标签；读不到时本机用机器名，另一台主机用 serverId。 */
+  private async hostName(client: Pick<Awaited<ReturnType<SharedDaemon['ready']>>, 'client'>['client'], serverId: string | undefined): Promise<string> {
+    try {
+      const directory = await client.listHosts();
+      if (!serverId || serverId === directory.self.serverId) return directory.self.label || this.options.machineName;
+      return directory.hosts.find(host => host.serverId === serverId)?.label || serverId;
+    } catch { return serverId ?? this.options.machineName; }
+  }
 
   async snapshot(): Promise<EscalationSnapshot> {
     const settings = this.settings();
@@ -628,6 +673,8 @@ export class EscalationRuntime {
       immediate: settings.immediate,
       delayMinutes: settings.delayMinutes,
       webhook: await this.webhookStatus(),
+      channel: this.options.section.channel ?? 'webhook',
+      target: await this.targetStatus(),
       pendingEvents: this.records.pending().map(item => ({ id: item.id, agentId: item.agentId, sessionTitle: item.sessionTitle, workspaceId: item.workspaceId, questionText: item.questionText, notifiedAt: item.at, delivery: item.delivery })),
       recentDeliveries: this.records.recent().map(item => ({ id: item.id, agentId: item.agentId, sessionTitle: item.sessionTitle, summary: item.summary, at: item.at, delivery: item.delivery, status: item.status })),
       recentClosures: this.records.closures().map(item => ({ id: item.id, agentId: item.agentId, sessionTitle: item.sessionTitle, summary: item.summary, at: item.closedAt!, reason: CLOSED_REASON_TEXT[item.closedReason!] ?? '来源已不再等待' })),

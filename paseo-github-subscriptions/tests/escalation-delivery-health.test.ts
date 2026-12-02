@@ -122,8 +122,12 @@ test('运行时：测试通知发送成功后清除告警', async () => {
   try {
     for (let i = 1; i <= 3; i++) { f.ask(); await f.waitHits(i); }
     assert.match((await f.runtime.snapshot()).error ?? '', /HTTP 401/);
+    const snapshot = await f.runtime.snapshot();
+    assert.equal(snapshot.channel, 'webhook');
+    assert.equal(snapshot.target, null, 'webhook 通道没有幕僚长目标');
     f.state.status = 200;
     assert.equal((await f.runtime.testWebhook()).sent, true);
+    assert.equal(f.state.hits, 4, 'webhook 通道的测试通知仍发到 webhook');
     assert.equal((await f.runtime.snapshot()).error, null);
   } finally { await f.done(); }
 });

@@ -726,6 +726,9 @@ function EscalationDrawer() {
   const delayMinutes = escalation?.delayMinutes ?? 0;
   const windows = escalation?.immediate ?? [];
   const webhook = escalation?.webhook;
+  const chiefChannel = escalation?.channel === 'paseo-agent';
+  const target = escalation?.target ?? null;
+  const targetLabels = target ? Object.entries(target.agentLabels).map(([key, value]) => `${key}=${value}`).join('、') : 'role=coordinator';
   const delayText = (minutes: number) => (minutes === 0 ? '立即通知' : `满 ${minutes} 分钟未答后通知`);
 
   const saveSchedule = async (target: ScheduleTarget, nextWindows: ImmediateWindow[], nextDelay: number, success: string) => {
@@ -797,7 +800,7 @@ function EscalationDrawer() {
     setWebhookMsg(null);
     try {
       const res = await control.testEscalationWebhook();
-      setWebhookMsg(res.sent ? `已发送测试通知：${res.message}` : `测试未通过：${res.message}`);
+      setWebhookMsg(res.sent ? (chiefChannel ? res.message : `已发送测试通知：${res.message}`) : `测试未通过：${res.message}`);
     } catch (error) {
       setErr(errorMessage(error));
     } finally {
@@ -904,6 +907,53 @@ function EscalationDrawer() {
         </View>
       )}
 
+      {chiefChannel ? (
+        <Card
+          title="通知对象：幕僚长会话"
+          trailing={
+            escModOff ? (
+              <Chip label="模块未启用" tone="neutral" />
+            ) : !target ? (
+              <Chip label="读取中" tone="neutral" />
+            ) : (
+              <Chip label={target.found ? '已找到' : '找不到'} tone={target.found ? 'success' : 'danger'} />
+            )
+          }
+        >
+          {escModOff ? (
+            <Text style={s.muted}>升级通知模块未启用，请先使用卡片开关开启。</Text>
+          ) : (
+            <>
+              <View style={{ gap: 4 }}>
+                {!target ? (
+                  <Text style={s.muted}>正在查找幕僚长会话…</Text>
+                ) : target.found ? (
+                  <>
+                    <Text style={s.text}>会话：{target.title || target.agentId}</Text>
+                    <Text style={s.text}>所在主机：{target.host ?? '本机'}</Text>
+                  </>
+                ) : (
+                  <>
+                    <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>
+                      找不到幕僚长会话（工作区标签“{target.workspaceLabel}”、会话标签 {targetLabels}）
+                    </Text>
+                    {target.error ? <Text style={s.small}>原因：{target.error}</Text> : null}
+                  </>
+                )}
+              </View>
+              {webhookMsg ? <Text style={{ color: theme.colors.statusSuccess, fontSize: 13 }}>{webhookMsg}</Text> : null}
+              {target?.found ? (
+                <View style={s.wrap}>
+                  <Btn label="发测试通知" disabled={webhookBusy !== null} busy={webhookBusy === 'test'} onPress={() => void runTest()} />
+                </View>
+              ) : null}
+              <Text style={s.small}>
+                提问和错误排队发给这个会话，不打断它正在进行的一轮。幕僚长接班换会话后自动跟上。
+              </Text>
+            </>
+          )}
+        </Card>
+      ) : (
       <Card
         title="Grok bot 类个人机器人通知 Webhook"
         trailing={
@@ -982,11 +1032,14 @@ function EscalationDrawer() {
           </>
         )}
       </Card>
+      )}
 
       {err ? <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{err}</Text> : null}
 
       <RuleNote>
-        主会话有提问未回答时，按时段规则通知 Grok（独立网页提问同样升级通知；插件不代答，代答由总控决定）。同一问题只通知一次。通知记录在“待办总览”的处理记录中查看。
+        {chiefChannel
+          ? '主会话有提问未回答或出错时，按时段规则通知幕僚长会话（独立网页提问同样升级通知；插件不代答，由幕僚长决定）。同一问题只通知一次。通知记录在“待办总览”的处理记录中查看。'
+          : '主会话有提问未回答时，按时段规则通知 Grok（独立网页提问同样升级通知；插件不代答，代答由总控决定）。同一问题只通知一次。通知记录在“待办总览”的处理记录中查看。'}
       </RuleNote>
     </View>
   );

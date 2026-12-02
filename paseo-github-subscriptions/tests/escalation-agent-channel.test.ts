@@ -86,7 +86,7 @@ test('通道：发给最近活动的幕僚长会话，messageId 为通知编号�
   const fake = fakeHost();
   const opened: Array<string | undefined> = [];
   const send = createAgentChannel({ target: { ...DEFAULT_ESCALATION_TARGET, serverId: 'srv_target' }, open: async id => { opened.push(id); return fake.host; } });
-  assert.deepEqual(await send(notice()), { agentId: 'chief-new', serverId: 'srv_target' });
+  assert.deepEqual(await send(notice()), { agentId: 'chief-new', serverId: 'srv_target', title: null });
   assert.deepEqual(opened, ['srv_target']);
   assert.equal(fake.sent.length, 1);
   assert.equal(fake.sent[0]!.agentId, 'chief-new');
@@ -118,7 +118,7 @@ test('告警文案：幕僚长会话通道写通用原因；webhook 文案不变
   assert.equal(h.alert(), '升级通知已连续 4 次投递失败（最近一次：发给幕僚长会话失败）');
 });
 
-function senderFixture(channel: (n: Notice) => Promise<{ agentId: string; serverId: string | null }>) {
+function senderFixture(channel: (n: Notice) => Promise<{ agentId: string; serverId: string | null; title: string | null }>) {
   const state = { audits: [] as Record<string, unknown>[], records: [] as Array<{ id: string; status: string }>, failed: [] as Array<[string, unknown]>, delivered: 0, posts: 0 };
   const send = createSender({
     audit: async entry => { state.audits.push(entry); },
@@ -135,7 +135,7 @@ function senderFixture(channel: (n: Notice) => Promise<{ agentId: string; server
 }
 
 test('投递：paseo-agent 通道不读 webhook 凭据，送达后审计记目标会话；失败计入告警并按原规则重试', async () => {
-  const ok = senderFixture(async () => ({ agentId: 'chief-new', serverId: 'srv_target' }));
+  const ok = senderFixture(async () => ({ agentId: 'chief-new', serverId: 'srv_target', title: '幕僚长' }));
   await ok.send(notice());
   assert.equal(ok.state.posts, 0);
   assert.equal(ok.state.delivered, 1);
@@ -178,7 +178,7 @@ async function runtimeFixture(options: { chief: boolean }) {
     workspaces: { list: async () => ({ entries: options.chief ? [{ id: 'w-chief', name: '幕僚长', labels: ['幕僚长'], workspaceDirectory: '/tmp/x' }] : [], subscription, pageInfo: page }) },
     agents: {
       list: async (input?: { filter?: { labels?: Record<string, string> } }) => ({
-        entries: options.chief && input?.filter?.labels?.role === 'coordinator' ? [{ agent: { id: 'chief-1', workspaceId: 'w-chief', labels: { role: 'coordinator' }, updatedAt: '2026-12-02T00:00:00.000Z' } }] : [],
+        entries: options.chief && input?.filter?.labels?.role === 'coordinator' ? [{ agent: { id: 'chief-1', title: '幕僚长', workspaceId: 'w-chief', labels: { role: 'coordinator' }, updatedAt: '2026-12-02T00:00:00.000Z' } }] : [],
         subscription, pageInfo: page,
       }),
       ref: (id: string) => ({ refresh: async () => null, current: () => null, send: async (text: string, opts: unknown) => { sent.push({ agentId: id, text, options: opts }); } }),
@@ -190,7 +190,7 @@ async function runtimeFixture(options: { chief: boolean }) {
     section: { timezone: 'Asia/Singapore', immediate: settings.immediate, delayMinutes: 0, newObjects: false, quotaAlerts: { enabled: false }, channel: 'paseo-agent', target: DEFAULT_ESCALATION_TARGET },
     settings: { read: () => settings, update: (patch: Partial<typeof settings>) => Object.assign(settings, patch), error: () => null } as never,
     server: { addHook: () => () => {} } as never,
-    daemon: { ready: async () => ({ paseo, client: { getLastServerInfoMessage: () => ({ serverId: 'srv_local' }) } }) } as never,
+    daemon: { ready: async () => ({ paseo, client: { getLastServerInfoMessage: () => ({ serverId: 'srv_local' }), listHosts: async () => ({ self: { serverId: 'srv_local', label: '验收 Mac mini' }, hosts: [] }) } }) } as never,
     roles: { read: async () => ({ pinned: new Set<string>(), archived: new Set<string>() }) } as never,
     credentials: async () => { throw new Error('不应读取 webhook 凭据'); },
     log: () => {},
@@ -290,4 +290,34 @@ test('收尾与容量通知器：发送报错按结果未知处理，不重发�
     assert.deepEqual(webhook.opened, [], 'webhook 通道不打开幕僚长通道');
     assert.ok((await webhook.audits()).some(a => a.phase === 'delivery-failed'), 'webhook 通道照常投递容量事件（引擎的失败审计不带事件名）；没有配置 webhook 时按改动前的行为记投递失败');
   } finally { await webhook.done(); }
+});
+
+test('快照：paseo-agent 通道给出通道和解析到的幕僚长会话（会话名、所在主机）', async () => {
+  const f = await runtimeFixture({ chief: true });
+  try {
+    const snapshot = await f.runtime.snapshot();
+    assert.equal(snapshot.channel, 'paseo-agent');
+    assert.deepEqual(snapshot.target, { found: true, agentId: 'chief-1', title: '幕僚长', host: '验收 Mac mini', workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' }, error: null });
+  } finally { await f.done(); }
+  const missing = await runtimeFixture({ chief: false });
+  try {
+    const snapshot = await missing.runtime.snapshot();
+    assert.equal(snapshot.target?.found, false);
+    assert.equal(snapshot.target?.error, null, '只是没有匹配的会话，不是读取失败');
+  } finally { await missing.done(); }
+});
+
+test('测试通知：paseo-agent 通道排队发给幕僚长，摘要标明测试，不读 webhook 凭据', async () => {
+  const f = await runtimeFixture({ chief: true });
+  try {
+    const result = await f.runtime.testWebhook();
+    assert.deepEqual(result, { sent: true, message: '测试通知已排队发给幕僚长会话（幕僚长）' });
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0]!.text.split('\n')[0]!, /^【升级通知】测试 · /);
+    assert.equal((f.sent[0]!.options as { activeTurnBehavior: string }).activeTurnBehavior, 'queue');
+  } finally { await f.done(); }
+  const missing = await runtimeFixture({ chief: false });
+  try {
+    assert.deepEqual(await missing.runtime.testWebhook(), { sent: false, message: '测试通知发送失败：找不到幕僚长会话（工作区标签“幕僚长”）' });
+  } finally { await missing.done(); }
 });
