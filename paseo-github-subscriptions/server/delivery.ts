@@ -254,7 +254,7 @@ export class Dispatcher {
         }
         if (agent.status === 'initializing' || agent.status === 'running' || agent.activeTurn) {
           const reason = await busyReason(handle, agent.activeTurn?.turnId);
-          const canSteer = agent.capabilities.supportsSteer === true || /^(claude|codex)(?:-|$)/.test(agent.provider);
+          const canSteer = agent.capabilities.supportsSteer === true;
           if (since === undefined && reason === TURN_HOLD && !canSteer &&
               providerPolicy(this.storage.state.preferences.providerPolicies, agent.provider) === 'skip') {
             await this.finish(candidate, 'skipped', '提供方未确认支持 steer，按设置跳过当前事件');

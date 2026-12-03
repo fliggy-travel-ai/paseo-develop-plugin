@@ -317,13 +317,22 @@ try {
   const receipt = await connection.client.sendAgentMessage(bystander.id, '临界时序验证', { activeTurnBehavior: 'queue', messageId: raceId });
   assert.equal(receipt.deliveryStatus, 'queued');
   assert.equal(receipt.activeTurnBehavior, 'queue');
+  // 第一次请求仍在守护进程的内存队列时，用同一编号和正文再次发起请求。
+  const duplicate = connection.client.sendAgentMessage(bystander.id, '临界时序验证', { activeTurnBehavior: 'queue', messageId: raceId });
+  let duplicateResolved = false;
+  void duplicate.then(() => { duplicateResolved = true; }, () => { duplicateResolved = true; });
+  await sleep(500);
+  assert.equal(duplicateResolved, false, '同编号请求等待原入队请求结束');
   assert.equal((await userMessages(bystander.id)).includes('临界时序验证'), false);
   assert.equal((await raceHandle.refresh())?.agent.pendingPermissions.length, 1);
   await raceHandle.respondToPermission({ requestId: raceHandle.pendingPermissions![0]!.id, response: { behavior: 'deny', message: '夹具结束提问' } });
   await waitFor(async () => (await userMessages(bystander.id)).filter(text => text === '临界时序验证').length === 1, '临界入队的消息在轮次结束后送达');
-  await raceHandle.send('临界时序验证', { activeTurnBehavior: 'queue', messageId: raceId });
-  assert.equal((await userMessages(bystander.id)).filter(text => text === '临界时序验证').length, 1);
-  record('无发信会话的显式排队接收回执为 queued，新轮次提问保留，结束后原编号只出现一次');
+  const duplicateReceipt = await duplicate;
+  assert.equal(duplicateReceipt.deliveryStatus, undefined, '重复请求复用已完成回执，没有再次入队');
+  await raceHandle.waitForFinish();
+  const raceTimeline = await raceHandle.timeline.refetch({ direction: 'tail', limit: 100 });
+  assert.equal(raceTimeline.entries.filter(({ item }) => item.type === 'user_message' && item.clientMessageId === raceId).length, 1);
+  record('无发信会话显式排队先返回 queued，内存等待期间重发同编号，新轮次提问保留，时间线只出现一次');
 
   await handle.send('ask');
   await waitFor(async () => { await handle.refresh(); return handle.pendingPermissions?.length; }, '夹具会话进入待答');
