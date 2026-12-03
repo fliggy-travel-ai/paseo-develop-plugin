@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { PaseoApi } from '@getpaseo/client';
+import type { PaseoAgent, PaseoApi } from '@getpaseo/client';
+import type { createHostClient } from '@getpaseo/client/node';
 import type { AgentToolContext } from '@getpaseo/plugin/server';
 import { PreferencesSchema, type EventType, type Preferences, type RepositoryStatus, type Snapshot } from '../shared/model.ts';
 import { parseTarget } from '../shared/target.ts';
@@ -7,6 +8,8 @@ import { acceptBatch, Dispatcher } from './delivery.ts';
 import { GithubSource, type ReadResource } from './github/source.ts';
 import { Storage } from './storage.ts';
 import { TokenVault } from './token.ts';
+
+type AgentObserver = Pick<ReturnType<typeof createHostClient>, 'observeAgents'>;
 
 export class Runtime {
   readonly storage: Storage;
@@ -21,12 +24,15 @@ export class Runtime {
   private lastPollAt: string | null = null;
   private toolInjection = false;
   private paseo: PaseoApi;
+  private client: AgentObserver;
+  private agentUpdates: ReturnType<AgentObserver['observeAgents']> | null = null;
 
-  constructor(directory: string, paseo: PaseoApi) {
+  constructor(directory: string, paseo: PaseoApi, client: AgentObserver) {
     this.paseo = paseo;
+    this.client = client;
     this.storage = new Storage(directory);
     this.vault = new TokenVault(directory);
-    this.dispatcher = new Dispatcher(this.storage, paseo, error => this.vault.redact(error));
+    this.dispatcher = new Dispatcher(this.storage, paseo, error => this.vault.redact(error), this.controller.signal);
   }
 
   async start() {
@@ -34,9 +40,29 @@ export class Runtime {
     await this.vault.load();
     this.source = new GithubSource({ getToken: this.vault.read, state: this.storage.state.source });
     await this.refreshConfig();
+    if (this.controller.signal.aborted) return;
+    this.watchIdleAgents();
     this.interval = setInterval(() => { void this.poll(); }, 60_000);
     this.interval.unref();
     void this.poll();
+  }
+
+  private watchIdleAgents() {
+    const wake = (agents: readonly PaseoAgent[]) => {
+      if (this.controller.signal.aborted || !this.vault.status.configured) return;
+      const idle = new Set(agents.filter(agent => agent.status === 'idle' && !agent.activeTurn).map(agent => agent.id));
+      if (this.storage.state.deliveries.some(delivery => delivery.status === 'pending' && idle.has(delivery.agentId))) {
+        void this.dispatcher.flush().catch(error => { this.error = this.vault.redact(error); });
+      }
+    };
+    this.agentUpdates = this.client.observeAgents({ filter: { includeArchived: false }, includeBackground: true });
+    this.agentUpdates.subscribe({
+      snapshot: ({ entries }) => wake(entries.map(({ agent }) => agent)),
+      update: message => {
+        if (message.type === 'agent_update' && message.payload.kind === 'upsert') wake([message.payload.agent]);
+      },
+    });
+    void this.agentUpdates.ready.catch(() => { /* 下一次轮询仍会检查待送达事件。 */ });
   }
 
   private async refreshConfig() {
@@ -47,7 +73,7 @@ export class Runtime {
   snapshot(): Snapshot {
     return {
       preferences: this.storage.state.preferences, subscriptions: this.storage.state.subscriptions,
-      events: this.storage.state.events, deliveries: this.storage.state.deliveries.slice(-500).map(({ text: _text, events: _events, attempts: _attempts, retryAt: _retryAt, ...delivery }) => delivery),
+      events: this.storage.state.events, deliveries: this.storage.state.deliveries.slice(-500).map(({ text: _text, events: _events, attempts: _attempts, retryAt: _retryAt, sendStartedAt: _sendStartedAt, ...delivery }) => delivery),
       repositories: this.repositories, token: this.vault.status, polling: !!this.cycle,
       lastPollAt: this.lastPollAt, toolInjection: this.toolInjection, error: this.error, intervalSeconds: 60,
     };
@@ -146,6 +172,6 @@ export class Runtime {
   async stop() {
     this.controller.abort();
     if (this.interval) clearInterval(this.interval);
-    await this.cycle;
+    await Promise.allSettled([this.agentUpdates?.release(), this.cycle, this.dispatcher.stop()]);
   }
 }

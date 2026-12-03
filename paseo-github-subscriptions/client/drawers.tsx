@@ -1413,7 +1413,6 @@ function GithubConfigDrawer() {
             <Text style={s.mono}>{provider}</Text>
             <Segmented
               options={[
-                { value: 'interrupt', label: '立即发送' },
                 { value: 'queue', label: '本轮结束后' },
                 { value: 'skip', label: '跳过本轮' },
               ]}

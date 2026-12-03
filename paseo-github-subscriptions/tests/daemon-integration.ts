@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Snapshot } from '../shared/model.ts';
 import type { BrowserSnapshot } from '../shared/browser.ts';
 import { connectDaemon } from '../server/daemon.ts';
-import { QUESTION_HOLD } from '../server/delivery.ts';
+import { QUESTION_HOLD, TOOL_HOLD } from '../server/delivery.ts';
 import {
   Harness, PLUGIN_ID, TEST_TOKEN, mcpSession, pluginRoot, sleep, startGithubFixture, waitFor, type McpSession,
 } from './daemon-lib.ts';
@@ -258,7 +258,11 @@ try {
 
   await rpc('subscriptions.preferences', { ...shadowPoll.preferences, shadow: false });
   addComment();
-  const livePoll = await pollNow();
+  await pollNow();
+  const livePoll = await waitFor(async () => {
+    const current = await snapshot();
+    return current.deliveries.some(delivery => delivery.status === 'delivered') && current;
+  }, '首条订阅确认送达');
   const delivered = livePoll.deliveries.filter(delivery => delivery.status === 'delivered');
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0]?.agentId, owner.id);
@@ -270,10 +274,10 @@ try {
 
   const deliveryRecord = (await state()).deliveries.find(delivery => delivery.status === 'delivered')!;
   const handle = connection.paseo.agents.ref(owner.id);
-  await handle.send(deliveryRecord.text, { activeTurnBehavior: 'steer', messageId: deliveryRecord.id });
+  await handle.send(deliveryRecord.text, { activeTurnBehavior: 'queue', messageId: deliveryRecord.id });
   await sleep(500);
   assert.equal((await subscriptionMessages(owner.id)).length, 1);
-  await assert.rejects(handle.send(`${deliveryRecord.text}（改动）`, { activeTurnBehavior: 'steer', messageId: deliveryRecord.id }), /key_conflict|conflict/);
+  await assert.rejects(handle.send(`${deliveryRecord.text}（改动）`, { activeTurnBehavior: 'queue', messageId: deliveryRecord.id }), /key_conflict|conflict/);
   assert.equal((await subscriptionMessages(owner.id)).length, 1);
   record('同 messageId 同内容重发幂等，不同内容被拒绝为冲突');
 
@@ -285,16 +289,52 @@ try {
   assert.ok((await state()).source);
   record('插件重载后读取位置和已见事件保留，同一事件不重复送达');
 
+  for (const command of ['hold-short', 'hold-long']) {
+    await handle.waitForFinish();
+    await handle.send(command);
+    await waitFor(async () => (await handle.refresh())?.agent.status === 'running', `夹具开始 ${command}`);
+    const comment = addComment();
+    const pendingPoll = await pollNow();
+    const pending = pendingPoll.deliveries.at(-1)!;
+    assert.deepEqual([pending.status, pending.error], ['pending', TOOL_HOLD]);
+    assert.equal((await subscriptionMessages(owner.id)).filter(text => text.includes(`/pull/7#issuecomment-${comment}`)).length, 0);
+    await writeFile(join(handle.cwd!, `${command}.done`), 'done');
+    // 不主动轮询，验证会话空闲更新会触发补送。
+    await waitFor(async () => (await snapshot()).deliveries.find(delivery => delivery.id === pending.id)?.status === 'delivered', `${command} 空闲后立即确认`, 10_000);
+    const page = await handle.timeline.refetch({ direction: 'tail', limit: 100 });
+    const completion = page.entries.findIndex(({ item }) => item.type === 'tool_call' && item.status === 'completed' && item.detail?.type === 'shell' && item.detail.command === command && item.detail.exitCode === 0);
+    const received = page.entries.flatMap(({ item }, index) => item.type === 'user_message' && item.clientMessageId === pending.id ? [index] : []);
+    assert.ok(completion >= 0 && received.length === 1 && completion < received[0]!);
+    record(`${command} 的工具完成且轮次空闲后立即补送，按编号读回一次`);
+  }
+
+  // 用独立会话模拟插件读到空闲后、发信前进入新轮次的临界点。
+  const raceHandle = connection.paseo.agents.ref(bystander.id);
+  assert.notEqual((await raceHandle.refresh())?.agent.status, 'running');
+  await raceHandle.send('ask');
+  await waitFor(async () => { await raceHandle.refresh(); return raceHandle.pendingPermissions?.length; }, '临界时序的新轮次进入提问');
+  const raceId = 'fixture-subscription-race';
+  const receipt = await connection.client.sendAgentMessage(bystander.id, '临界时序验证', { activeTurnBehavior: 'queue', messageId: raceId });
+  assert.equal(receipt.deliveryStatus, 'queued');
+  assert.equal(receipt.activeTurnBehavior, 'queue');
+  assert.equal((await userMessages(bystander.id)).includes('临界时序验证'), false);
+  assert.equal((await raceHandle.refresh())?.agent.pendingPermissions.length, 1);
+  await raceHandle.respondToPermission({ requestId: raceHandle.pendingPermissions![0]!.id, response: { behavior: 'deny', message: '夹具结束提问' } });
+  await waitFor(async () => (await userMessages(bystander.id)).filter(text => text === '临界时序验证').length === 1, '临界入队的消息在轮次结束后送达');
+  await raceHandle.send('临界时序验证', { activeTurnBehavior: 'queue', messageId: raceId });
+  assert.equal((await userMessages(bystander.id)).filter(text => text === '临界时序验证').length, 1);
+  record('无发信会话的显式排队接收回执为 queued，新轮次提问保留，结束后原编号只出现一次');
+
   await handle.send('ask');
   await waitFor(async () => { await handle.refresh(); return handle.pendingPermissions?.length; }, '夹具会话进入待答');
   addComment();
   const busyPoll = await pollNow();
   const busyDelivery = busyPoll.deliveries.at(-1)!;
-  // 提问期间的推送会撤销待答提问，所以先排队；守护进程重启后提问消失，下面按 3 条已送达核对它补送。
+  // 守护进程重启后提问消失，核对持久队列补送。
   assert.equal(busyDelivery.status, 'pending', `提问期间送达状态：${busyDelivery.status}`);
   assert.equal(busyDelivery.error, QUESTION_HOLD);
   await sleep(500);
-  assert.equal((await subscriptionMessages(owner.id)).length, 1);
+  assert.equal((await subscriptionMessages(owner.id)).length, 3);
   await handle.refresh();
   record('会话有待答提问时推送排队，不撤销提问', { status: busyDelivery.status, pendingPermissionsAfter: handle.pendingPermissions?.length ?? 0 });
 
@@ -317,9 +357,11 @@ try {
   const reopenedComment = addComment();
   const reopenPoll = await waitFor(async () => {
     const result = await pollNow();
-    return result.deliveries.filter(delivery => delivery.status === 'delivered').length === 3 ? result : false;
+    return result.deliveries.filter(delivery => delivery.status === 'delivered').length === 5 ? result : false;
   }, '守护进程重启后送达关闭中的会话', 30_000, 1000);
   await waitFor(async () => (await subscriptionMessages(owner.id)).some(text => text.includes(`integration comment ${reopenedComment}`)), '关闭的会话被重开并收到消息');
+  const reopenedTimeline = await closedAgent.timeline.refetch({ direction: 'tail', limit: 150 });
+  assert.equal(reopenedTimeline.entries.filter(({ item }) => item.type === 'user_message' && item.clientMessageId === busyDelivery.id).length, 1);
   record('守护进程重启后状态保留，向已关闭未归档会话送达会自动重开', { statusBeforeSend: closedStatus, deliveries: reopenPoll.deliveries.length });
 
   const restartedWorkspace = await connection.paseo.workspaces.create({ source: { kind: 'directory', path: join(harness.base, 'work') }, title: '重启后的集成验证' });

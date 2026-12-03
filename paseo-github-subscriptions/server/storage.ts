@@ -4,7 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { DeliverySchema, GithubEventSchema, PreferencesSchema, SubscriptionSchema } from '../shared/model.ts';
 
-const PendingSchema = DeliverySchema.extend({ text: z.string(), events: z.array(GithubEventSchema), attempts: z.number(), retryAt: z.number() });
+const PendingSchema = DeliverySchema.extend({
+  text: z.string(), events: z.array(GithubEventSchema), attempts: z.number(), retryAt: z.number(),
+  sendStartedAt: z.number().optional(),
+});
 export type PendingDelivery = z.infer<typeof PendingSchema>;
 const StateSchema = z.object({
   version: z.literal(1), preferences: PreferencesSchema,
