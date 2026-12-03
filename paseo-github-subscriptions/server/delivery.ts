@@ -115,8 +115,8 @@ export const TOOL_HOLD = '会话正在执行工具调用，调用结束后按顺
 export const TURN_HOLD = '会话仍在运行，本轮结束后按顺序送达';
 export const STATE_HOLD = '无法确认会话或工具状态，保留待送达记录';
 export const CONFIRM_HOLD = '守护进程已接收，等待时间线确认';
-// 按 MacBook 上 Paseo 0.18.2 的实测结果登记完整 Provider ID。
-const inTurnProviders = new Set(['codex-2']);
+// 在 MacBook 的 Paseo 0.18.2 上实测 codex-2。其余名单内账号使用同一 Codex 程序，沿用该结果。
+const inTurnProviders = new Set(['codex', 'codex-2', 'codex-3', 'codex-4', 'codex-5']);
 
 /**
  * 判断整轮中是否还有没结束的工具调用。同一调用以 callId 关联，取最后状态。

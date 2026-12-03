@@ -1406,7 +1406,7 @@ function GithubConfigDrawer() {
       </View>
 
       <SectionTitle>会话忙时策略</SectionTitle>
-      <Text style={s.small}>工具间补送只用于已验证的 codex-2。其他账号等本轮结束。命令执行期间的推送先排队。</Text>
+      <Text style={s.small}>Codex 家族（codex、codex-2 至 codex-5）支持工具间补送。其他账号默认等本轮结束。命令执行期间的推送先排队。</Text>
       {(['claude', 'codex', 'opencode'] as const).map(provider => {
         const current = providerPolicy(draft.providerPolicies, provider);
         return (

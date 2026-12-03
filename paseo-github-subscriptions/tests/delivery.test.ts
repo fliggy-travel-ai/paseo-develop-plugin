@@ -37,7 +37,7 @@ function daemon(options: {
   const snapshot = () => {
     const pending = options.pending?.() ?? [];
     const status = typeof options.status === 'function' ? options.status() : options.status ?? (pending.length ? 'running' : 'idle');
-    return { archivedAt: options.archived ? at : null, provider: options.provider ?? 'codex', status,
+    return { archivedAt: options.archived ? at : null, provider: options.provider ?? 'claude', status,
       activeTurn: status === 'running' ? { turnId: 'active-turn' } : null, capabilities: {}, pendingPermissions: pending };
   };
   return { agents: { ref: (agentId: string) => ({
@@ -449,44 +449,46 @@ for (const [command, extraEntries] of [['短命令', 0], ['长命令', 21]] as c
   }));
 }
 
-test('实测名单内的 Codex 命令结束时自动同轮补送，期间保留队列', () => fixture(async storage => {
-  await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
-  await acceptBatch(storage, [event()], {}, at);
-  const calls = [{ type: 'tool_call', callId: 'first-shell', status: 'running' }];
-  let notify: ((event: PaseoAgentTimelineEvent) => void) | undefined;
-  let released = false;
-  const sent: SendOptions[] = [];
-  let onSend = () => {};
-  const sentOnce = new Promise<void>(resolve => { onSend = resolve; });
-  const dispatcher = new Dispatcher(storage, daemon({
-    provider: 'codex-2', status: 'running', tail: () => calls,
-    observe: handler => { notify = handler; return () => { released = true; }; },
-    send: (_text, options) => { sent.push(options); onSend(); },
-  }), String);
-  await dispatcher.flush();
-  assert.equal(storage.state.deliveries[0].error, TOOL_HOLD);
-  assert.equal(sent.length, 0);
-  calls[0].status = 'completed';
-  notify?.({ agentId: 'agent-one', event: { type: 'timeline', item: calls[0], turnId: 'active-turn' } } as PaseoAgentTimelineEvent);
-  await sentOnce;
-  await dispatcher.flush();
-  assert.deepEqual(sent, [{ activeTurnBehavior: 'steer', messageId: storage.state.deliveries[0].id }]);
-  assert.equal(storage.state.deliveries[0].status, 'delivered');
-  assert.equal(released, true);
+for (const provider of ['codex', 'codex-2', 'codex-3', 'codex-4', 'codex-5']) {
+  test(`${provider} 命令结束时自动同轮补送，期间保留队列`, () => fixture(async storage => {
+    await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
+    await acceptBatch(storage, [event()], {}, at);
+    const calls = [{ type: 'tool_call', callId: 'first-shell', status: 'running' }];
+    let notify: ((event: PaseoAgentTimelineEvent) => void) | undefined;
+    let released = false;
+    const sent: SendOptions[] = [];
+    let onSend = () => {};
+    const sentOnce = new Promise<void>(resolve => { onSend = resolve; });
+    const dispatcher = new Dispatcher(storage, daemon({
+      provider, status: 'running', tail: () => calls,
+      observe: handler => { notify = handler; return () => { released = true; }; },
+      send: (_text, options) => { sent.push(options); onSend(); },
+    }), String);
+    await dispatcher.flush();
+    assert.equal(storage.state.deliveries[0].error, TOOL_HOLD);
+    assert.equal(sent.length, 0);
+    calls[0].status = 'completed';
+    notify?.({ agentId: 'agent-one', event: { type: 'timeline', item: calls[0], turnId: 'active-turn' } } as PaseoAgentTimelineEvent);
+    await sentOnce;
+    await dispatcher.flush();
+    assert.deepEqual(sent, [{ activeTurnBehavior: 'steer', messageId: storage.state.deliveries[0].id }]);
+    assert.equal(storage.state.deliveries[0].status, 'delivered');
+    assert.equal(released, true);
 
-  calls.push({ type: 'tool_call', callId: 'next-shell', status: 'running' });
-  await acceptBatch(storage, [event('next')], {}, at);
-  await dispatcher.flush();
-  assert.equal(storage.state.deliveries[1].error, TOOL_HOLD);
-  assert.equal(sent.length, 1);
-  await dispatcher.stop();
-}));
+    calls.push({ type: 'tool_call', callId: 'next-shell', status: 'running' });
+    await acceptBatch(storage, [event('next')], {}, at);
+    await dispatcher.flush();
+    assert.equal(storage.state.deliveries[1].error, TOOL_HOLD);
+    assert.equal(sent.length, 1);
+    await dispatcher.stop();
+  }));
+}
 
 test('其他账号和已选择本轮结束后送达的 Codex 在整轮结束前保留队列', () => fixture(async storage => {
   await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
   await acceptBatch(storage, [event()], {}, at);
   const send = () => assert.fail('会话还在运行');
-  for (const provider of ['codex', 'codex-4', 'claude', 'antigravity-cy517']) {
+  for (const provider of ['codex-6', 'claude', 'antigravity-cy517']) {
     await new Dispatcher(storage, daemon({ provider, status: 'running', send }), String).flush();
     assert.equal(storage.state.deliveries[0].error, TURN_HOLD);
   }
