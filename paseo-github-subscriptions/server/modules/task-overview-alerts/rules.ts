@@ -30,7 +30,7 @@ const tokens = (value: number | undefined | null) => (value === undefined || val
 
 function sessionName(card: SessionCard, view: TaskOverviewView): string {
   const host = view.hosts.find(item => item.hostId === card.hostId)?.name ?? card.hostId;
-  return `子会话「${card.title}」（${card.agentId}，主机 ${host}）`;
+  return `「${card.title.replace(/\s+/g, ' ')}」（${card.agentId}，${host}）`;
 }
 
 function minutesSince(iso: string | null, nowMs: number): number | null {
@@ -50,20 +50,20 @@ export function currentConditions(view: TaskOverviewView, switches: AlertSwitche
     if (switches.alertContext && context.level === 'near') {
       conditions.push({
         key: `context:${card.agentId}`, agentId: card.agentId,
-        line: `${name}上下文 ${tokens(context.usedTokens)}${context.maxTokens ? ` / ${tokens(context.maxTokens)}` : ''} tokens（来源：${SOURCE_LABELS[context.source] ?? context.source}），已达到阈值 ${tokens(context.thresholdTokens)}。请安排收尾，或换新会话接手。`,
+        line: `${name}上下文 ${tokens(context.usedTokens)}${context.maxTokens ? `/${tokens(context.maxTokens)}` : ''} tokens（${SOURCE_LABELS[context.source] ?? context.source}），达到 ${tokens(context.thresholdTokens)}，请安排收尾或接班。`,
       });
     }
     if (switches.alertContext && context.level === 'unknown' && context.needsManualCheck && isRunningState(card.state)) {
       conditions.push({
         key: `context-unknown:${card.agentId}`, agentId: card.agentId,
-        line: `${name}的上下文用量未知（${context.unknownReason === 'no-data' ? '还没有用量数据，例如守护进程重启后尚未完成一轮' : 'Provider 不报告上下文用量'}），当前这一轮已运行超过 ${thresholds.unknownReviewMinutes} 分钟。请人工检查它的上下文占用。`,
+        line: `${name}已运行超过 ${thresholds.unknownReviewMinutes} 分钟，上下文用量未知（${context.unknownReason === 'no-data' ? '暂无用量数据' : 'Provider 未报告'}），请人工核对。`,
       });
     }
     if (switches.alertStuck && card.state === 'stuck') {
       const minutes = minutesSince(card.lastActivityAt, nowMs);
       conditions.push({
         key: `stuck:${card.agentId}`, agentId: card.agentId,
-        line: `${name}在运行，但已 ${minutes ?? `超过 ${thresholds.stuckMinutes}`} 分钟没有活动（阈值 ${thresholds.stuckMinutes} 分钟${card.lastActivityAt ? `，最后活动 ${card.lastActivityAt}` : ''}）。请检查它是否卡住。`,
+        line: `${name}运行中，${minutes ?? `超过 ${thresholds.stuckMinutes}`} 分钟无活动，请检查是否卡住。`,
       });
     }
   }
@@ -97,8 +97,8 @@ export function recoveredKeys(view: TaskOverviewView, alerts: TaskOverviewNeedFi
 
 /** 给主会话的消息：同一需求一次推导中新出现的条件合成一条。 */
 export function alertMessage(view: TaskOverviewView, conditions: readonly AlertCondition[]): string {
-  const title = view.need ? `需求 ${view.need.key}「${view.need.title}」` : '任务概览';
-  return [`【任务概览告警】${title}：`, ...conditions.map(condition => `- ${condition.line}`), '同一条件持续时不再重复提醒，恢复后再越过时会再提醒。'].join('\n');
+  const need = view.need ? `需求 ${view.need.key} · ` : '';
+  return `【任务概览告警】${need}${conditions.map(condition => condition.line).join('\n')}`;
 }
 
 /** 人工待办中的「需要你」：主会话登记的卡点。 */

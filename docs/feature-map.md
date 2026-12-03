@@ -33,7 +33,7 @@
 
 ## `github` · GitHub 订阅
 
-- **功能**　让本机会话订阅 Issue、PR 或仓库，空闲时接收事件，Codex 家族可在工具之间同轮接收，并可使用会话工具发评论。
+- **功能**　让本机会话订阅 Issue、PR 或仓库，空闲时接收带原链接的事件摘要，Codex 家族可在工具之间同轮接收，并可使用会话工具发评论。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/github/index.ts)、[送达](../paseo-github-subscriptions/server/delivery.ts)。
 - **测试**　`github-source.test.ts`、`delivery.test.ts`、`npm run test:daemon`。
 - **真机**　在测试会话触发订阅事件。影子模式核对记录。实发模式分别在短命令和长命令期间触发，确认命令正常退出，并在工具间或轮次空闲时按发送编号读回一次。
@@ -87,7 +87,7 @@
 
 ## `answer.quietChildren` · 子会话免提醒
 
-- **功能**　清理已处理的子会话提醒，按配置将事件转发给主会话。普通命令失败只记录，需接续的命令最多附 512 字符的输出末尾。
+- **功能**　清理已处理的子会话提醒，按配置向主会话发送事件摘要。普通命令失败只记录，需接续的命令会附退出码和输出摘要。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/answer-quiet-children/index.ts)。
 - **测试**　`quiet-policy.test.ts`、`quiet-resolver.test.ts`、`quiet-watchers.test.ts`。
 - **真机**　让测试子会话完成一轮并触发一次授权。核对完成提醒按规则清理，授权提醒保留。启用转发时验主会话实收。
@@ -96,7 +96,7 @@
 
 ## `answer.escalation` · 升级通知
 
-- **功能**　将待答或错误通知发到选定的幕僚长会话或 webhook。面板显示投递异常。
+- **功能**　将待答或错误通知发到选定的幕僚长会话或 webhook。会话通知用简明正文和必要字段。新项目默认提示，新工作区默认不提示。面板显示投递异常。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/answer-escalation/index.ts)。
 - **测试**　`escalation-agent-channel.test.ts`、`escalation-delivery-health.test.ts`、`escalation-webhook.test.ts`。
 - **真机**　用对应通道发送测试通知。核对实际接收者和投递审计。具备隔离测试通道时核对连续失败告警。
@@ -222,7 +222,7 @@
 
 ## `taskOverview.alerts` · 任务概览告警
 
-- **功能**　将工单的「需要你」投到人工待办，并向主会话发上下文告警。
+- **功能**　将工单的「需要你」投到人工待办，并向主会话发送带会话定位及处理动作的告警。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/task-overview-alerts/index.ts)。
 - **测试**　`task-overview-alerts.test.ts`、`task-overview.test.ts`。
 - **真机**　登记测试工单的人工卡点后解除，检查待办、语音与标题栏数字。用测试阈值确认上下文告警只发送一次。

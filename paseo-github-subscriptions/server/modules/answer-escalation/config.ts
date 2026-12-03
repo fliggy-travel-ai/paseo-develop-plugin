@@ -38,8 +38,11 @@ export const EscalationSectionSchema = z.strictObject({
     /** 额度报警 webhook 的凭据文件目录（目录里有 url 和 key 两个文件）。 */
     fileDirectory: z.string().min(1).optional(),
   }).default({ enabled: true }),
-  /** 新建项目、新建工作区时通知。 */
+  /** 旧配置，仅在未设置 newProjects 时作为新项目开关。 */
   newObjects: z.boolean().default(true),
+  newProjects: z.boolean().optional(),
+  /** 新工作区提示默认关闭，包括同路径重复创建。 */
+  newWorkspaces: z.boolean().optional(),
   /** 发送前的预筛脚本；脚本输出 {"action":"suppress"} 时不发送。没有配置就不预筛。 */
   prefilter: z.strictObject({ command: z.string().min(1).default('/usr/bin/python3'), script: z.string().min(1) }).optional(),
   /** 旧插件状态目录，默认 `<Paseo 目录>/event-notifications`。 */

@@ -197,6 +197,7 @@ export class EscalationRuntime {
       ...(section.channel === 'paseo-agent' ? {
         agentChannel: createAgentChannel({
           target: section.target,
+          sourceServerId: client.getLastServerInfoMessage()?.serverId ?? null,
           open: channelOpener(async () => ({ paseo, client }), this.lifetime.signal),
           needOf: id => { const labels = engine.state.agents?.[id]?.labels; return labels?.need || labels?.issue || null; },
         }),
@@ -255,7 +256,7 @@ export class EscalationRuntime {
       if (config.mains.includes(agent.id) && questionRequest(request)) await engine.asked(agent.id, request.id, request);
     };
 
-    await this.watchWorkspaces(attempt, paseo, engine, workspaces, run, refreshRoles, section.newObjects);
+    await this.watchWorkspaces(attempt, paseo, engine, workspaces, run, refreshRoles);
     attempt.check();
 
     attempt.add(server.addHook('agent.permission.before', async e => {
@@ -385,7 +386,8 @@ export class EscalationRuntime {
     this.log('已启动');
   }
 
-  private async watchWorkspaces(attempt: Attempt, paseo: Awaited<ReturnType<SharedDaemon['ready']>>['paseo'], engine: Engine, workspaces: Map<string, WorkspaceInfo>, run: (fn: () => Promise<unknown>) => void, refreshRoles: () => Promise<void>, announceNewObjects: boolean) {
+  private async watchWorkspaces(attempt: Attempt, paseo: Awaited<ReturnType<SharedDaemon['ready']>>['paseo'], engine: Engine, workspaces: Map<string, WorkspaceInfo>, run: (fn: () => Promise<unknown>) => void, refreshRoles: () => Promise<void>) {
+    const { newObjects, newProjects, newWorkspaces } = this.options.section;
     const pathOf = async (path: string) => { try { return await realpath(path); } catch { return path.replace(/\/$/, ''); } };
     const announce = async (workspace: { id: string; name: string | null }, path: string, duplicates: string[]) => {
       await engine.enqueue('new_workspace', '', { workspaceId: workspace.id, title: workspace.name ?? '', path, duplicateWorkspaceIds: duplicates }, `workspace:${workspace.id}`);
@@ -415,23 +417,24 @@ export class EscalationRuntime {
             const path = await pathOf(w.workspaceDirectory || w.projectRootPath);
             const duplicates = duplicateWorkspaceIds(workspaces, w.id, path);
             workspaces.set(w.id, { id: w.id, name: w.name, labels: w.labels, path });
-            if (!known && announceNewObjects) await announce(w, path, duplicates);
+            if (!known && newWorkspaces) await announce(w, path, duplicates);
           });
         },
       });
       if (stopWorkspaces) attempt.add(stopWorkspaces);
     }
-    if (!announceNewObjects) return;
-    // 创建钩子覆盖创建瞬间；订阅用于补漏。相同工作区共用去重键。
-    attempt.add(this.options.server.addHook('workspace.create.after', async e => {
-      await engine.serial(async () => {
-        await refreshRoles();
-        const w = e.workspace;
-        const path = await pathOf(w.cwd);
-        await announce(w, path, duplicateWorkspaceIds(workspaces, w.id, path));
-      });
-    }));
-    if (!paseo.projects?.list) return;
+    if (newWorkspaces) {
+      // 创建钩子覆盖创建瞬间，订阅用于补漏。相同工作区共用去重键。
+      attempt.add(this.options.server.addHook('workspace.create.after', async e => {
+        await engine.serial(async () => {
+          await refreshRoles();
+          const w = e.workspace;
+          const path = await pathOf(w.cwd);
+          await announce(w, path, duplicateWorkspaceIds(workspaces, w.id, path));
+        });
+      }));
+    }
+    if (!(newProjects ?? newObjects) || !paseo.projects?.list) return;
     const projects = await paseo.projects.list();
     attempt.check();
     const known = new Set(projects.projects.map(p => p.projectId));

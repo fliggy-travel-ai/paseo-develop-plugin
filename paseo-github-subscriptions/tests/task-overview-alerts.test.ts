@@ -85,7 +85,7 @@ test('上下文达到阈值：同一条件只发一次，消息写会话名称�
   const h = harness();
   await h.handle([fact('c1', { ...running(), ...near })]);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0]!, /子会话「会话c1」（c1，主机 本机）上下文 180k \/ 200k tokens（来源：Provider 报告），已达到阈值 160k/);
+  assert.match(h.sent[0]!, /「会话c1」（c1，本机）上下文 180k\/200k tokens（Provider 报告），达到 160k/);
   assert.ok(h.alerts()['context:c1']);
   await h.handle([fact('c1', { ...running(), ...near })]);
   await h.handle([fact('c1', { ...near })]);
@@ -114,8 +114,8 @@ test('上下文未知：本轮运行超过 unknownReviewMinutes 才提示一次�
   assert.equal(unknownSent().length, 0, '空闲的会话不提示');
   await h.handle([fact('c1', { ...old, ...running(60) })]);
   assert.equal(unknownSent().length, 1);
-  assert.match(unknownSent()[0]!, /上下文用量未知.*超过 45 分钟.*人工检查/);
-  assert.match(unknownSent()[0]!, /（(还没有用量数据|Provider 不报告上下文用量)/, '写明上下文未知的原因');
+  assert.match(unknownSent()[0]!, /超过 45 分钟.*上下文用量未知.*人工核对/);
+  assert.match(unknownSent()[0]!, /（(暂无用量数据|Provider 未报告)/, '写明上下文未知的原因');
   await h.handle([fact('c1', old)]);
   await h.handle([fact('c1', { ...old, ...running(70) })]);
   assert.equal(unknownSent().length, 1, '只提示一次，空闲后再运行也不重复');
@@ -129,7 +129,7 @@ test('卡住：发一次；恢复后清除；部分数据时会话缺失保留�
   assert.equal(stuck.lastActivityAt, new Date(T0 - 20 * MIN).toISOString());
   await h.handle([stuck]);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0]!, /会话c2.*已 20 分钟没有活动（阈值 15 分钟/);
+  assert.match(h.sent[0]!, /会话c2.*20 分钟无活动，请检查是否卡住/);
   await h.handle([], {}, true);
   assert.ok(h.alerts()['stuck:c2'], '另一台主机读不到时保留');
   await h.handle([]);

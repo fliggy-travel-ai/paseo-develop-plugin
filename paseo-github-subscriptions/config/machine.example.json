@@ -97,7 +97,8 @@
       "enabled": true,
       "fileDirectory": "/path/to/quota-webhook-files"
     },
-    "newObjects": true,
+    "newProjects": true,
+    "newWorkspaces": false,
     "prefilter": {
       "command": "/usr/bin/python3",
       "script": "/path/to/prefilter.py"

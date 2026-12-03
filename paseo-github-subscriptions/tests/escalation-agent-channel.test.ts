@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentChannelError, agentMessage, compactPayload, createAgentChannel, pickTarget, withoutSelf, type AgentChannelHost, type TargetAgent, type TargetWorkspace } from '../server/modules/answer-escalation/agent-channel.ts';
+import { AgentChannelError, agentMessage, createAgentChannel, pickTarget, withoutSelf, type AgentChannelHost, type TargetAgent, type TargetWorkspace } from '../server/modules/answer-escalation/agent-channel.ts';
 import { DEFAULT_ESCALATION_TARGET, EscalationSectionSchema } from '../server/modules/answer-escalation/config.ts';
 import { createSender } from '../server/modules/answer-escalation/deliver.ts';
 import { webhookPayload } from '../server/modules/answer-escalation/webhook.ts';
 import { DeliveryHealth, deliveryFailureOf } from '../server/modules/answer-escalation/delivery-health.ts';
 import { EscalationRuntime } from '../server/modules/answer-escalation/runtime.ts';
 import { Engine, emptyState, type Notice } from '../server/notify/engine.ts';
+import { sessionMessage } from '../server/notify/session-message.ts';
 
 const notice = (extra: Partial<Notice> = {}): Notice => ({
   id: 'n1', key: 'k1', event: 'asked', agentId: 'main', hostId: 'macbook', machine: 'macbook', workspaceId: 'wks', title: '订单开发', provider: 'claude',
@@ -60,18 +61,21 @@ test('找目标：只取带工作区标签、未归档的工作区中标签匹�
   assert.equal(pickTarget({ workspaceLabel: '不存在', agentLabels: { role: 'coordinator' } }, workspaces, agents), null);
 });
 
-test('消息：第一行中文摘要（事件、来源会话、需求号、主机、问题），之后是精简的结构化负载', () => {
-  const text = agentMessage(notice(), id => id === 'main' ? '2702' : null);
-  const [first] = text.split('\n');
-  assert.equal(first, '【升级通知】提问 · 来源：订单开发 · 需求 #2702 · 主机 macbook · 是否合并到 master？');
-  const payload = JSON.parse(text.slice(text.indexOf('{')));
-  assert.equal(payload.event, 'asked');
-  assert.equal(payload.schemaVersion, 1);
-  assert.equal(payload.agentId, 'main');
-  assert.equal(payload.paseo_agent_id, undefined);
-  const merged = agentMessage(notice({ events: [notice({ id: 'a' }), notice({ id: 'b', event: 'error', title: '支付开发', questionSummary: undefined })] }));
-  assert.match(merged.split('\n')[0]!, /^【升级通知】合并 2 条（提问 1、错误 1）$/);
-  assert.match(merged, /- 错误 · 来源：支付开发/);
+test('同一事件一行正文，合并成员各自保留可执行字段', () => {
+  const text = agentMessage(notice(), id => id === 'main' ? '2702' : null, 'srv_local');
+  const [first, ...metadata] = text.split('\n');
+  assert.match(first!, /^【升级通知】提问 · 「订单开发」 · 需求 #2702 · macbook · 是否合并到 master？ · 请/);
+  assert.ok(metadata.includes('agentId=main'));
+  assert.ok(metadata.includes('serverId=srv_local'));
+  assert.ok(metadata.includes('requestId=p'));
+  assert.ok(metadata.includes('correlationKey=k1'));
+  assert.doesNotMatch(text, /结构化负载|schemaVersion|paseo_agent_id/);
+  const merged = agentMessage(notice({ events: [notice({ key: 'q:a', requestId: 'a', permissionId: 'a' }), notice({ key: 'e:b', event: 'error', title: '支付开发', questionSummary: undefined })] }));
+  const [header, firstEvent, secondEvent] = merged.split('\n\n');
+  assert.equal(header, '【升级通知】合并 2 条');
+  assert.match(firstEvent!, /requestId=a[\s\S]*correlationKey=q:a$/);
+  assert.match(secondEvent!, /^错误 · 「支付开发」[\s\S]*correlationKey=e:b$/);
+  assert.doesNotMatch(secondEvent!, /requestId=/);
 });
 
 test('不发给自己：来源是幕僚长会话时返回 null；合并通知去掉幕僚长自己的成员', () => {
@@ -171,13 +175,25 @@ test('引擎：发送报错（结果未知）时不重发，审计记 delivery-u
 });
 
 /** 运行时：paseo-agent 通道，网页提问经真实投递流程发给假宿主上的幕僚长会话。 */
-async function runtimeFixture(options: { chief: boolean }) {
+async function runtimeFixture(options: { chief: boolean; objects?: { newProjects?: boolean; newWorkspaces?: boolean } }) {
   const dir = await mkdtemp(join(tmpdir(), 'esc-chief-'));
   const sent: Array<{ agentId: string; text: string; options: unknown }> = [];
   const subscription = { subscribe: () => () => {}, release: async () => {} };
   const page = { hasMore: false, nextCursor: null };
+  type WorkspaceUpdate = { type: 'workspace_update'; payload: { kind: 'upsert'; workspace: { id: string; name: string; workspaceDirectory: string } } };
+  type ProjectUpdate = { kind: 'upsert'; project: { projectId: string; projectDisplayName: string; projectRootPath: string } };
+  let workspaceUpdate: ((message: WorkspaceUpdate) => void) | undefined;
+  let projectUpdate: ((message: ProjectUpdate) => void) | undefined;
   const paseo = {
-    workspaces: { list: async () => ({ entries: options.chief ? [{ id: 'w-chief', name: '幕僚长', labels: ['幕僚长'], workspaceDirectory: '/tmp/x' }] : [], subscription, pageInfo: page }) },
+    workspaces: { list: async () => ({
+      entries: options.chief ? [{ id: 'w-chief', name: '幕僚长', labels: ['幕僚长'], workspaceDirectory: '/tmp/x' }] : [],
+      subscription: { ...subscription, subscribe: ({ update }: { update: (message: WorkspaceUpdate) => void }) => { workspaceUpdate = update; return () => {}; } },
+      pageInfo: page,
+    }) },
+    projects: {
+      list: async () => ({ projects: [] }),
+      subscribe: (update: (message: ProjectUpdate) => void) => { projectUpdate = update; return () => {}; },
+    },
     agents: {
       list: async (input?: { filter?: { labels?: Record<string, string> } }) => ({
         entries: options.chief && input?.filter?.labels?.role === 'coordinator' ? [{ agent: { id: 'chief-1', title: '幕僚长', workspaceId: 'w-chief', labels: { role: 'coordinator' }, updatedAt: '2026-12-02T00:00:00.000Z' } }] : [],
@@ -189,7 +205,7 @@ async function runtimeFixture(options: { chief: boolean }) {
   const settings = { enabled: true, timezone: 'Asia/Singapore', immediate: [{ days: 'daily' as const, from: '00:00', to: '23:59' }], delayMinutes: 0 };
   const runtime = new EscalationRuntime({
     directory: dir, machineName: 'macbook',
-    section: { timezone: 'Asia/Singapore', immediate: settings.immediate, delayMinutes: 0, newObjects: false, quotaAlerts: { enabled: false }, channel: 'paseo-agent', target: DEFAULT_ESCALATION_TARGET },
+    section: EscalationSectionSchema.parse({ timezone: settings.timezone, immediate: settings.immediate, delayMinutes: 0, newObjects: !!options.objects, ...options.objects, quotaAlerts: { enabled: false }, channel: 'paseo-agent', target: DEFAULT_ESCALATION_TARGET }),
     settings: { read: () => settings, update: (patch: Partial<typeof settings>) => Object.assign(settings, patch), error: () => null } as never,
     server: { addHook: () => () => {} } as never,
     daemon: { ready: async () => ({ paseo, client: { getLastServerInfoMessage: () => ({ serverId: 'srv_local' }), listHosts: async () => ({ self: { serverId: 'srv_local', label: '验收 Mac mini' }, hosts: [] }) } }) } as never,
@@ -204,8 +220,23 @@ async function runtimeFixture(options: { chief: boolean }) {
     state: 'pending', reason: '等待回答', prompts: [{ question: `问题 ${n}`, header: '问题', multiSelect: false, allowOther: true, options: [] }],
   } as never);
   const settle = () => new Promise(r => setTimeout(r, 120));
-  return { runtime, sent, ask, settle, done: async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); } };
+  return {
+    runtime, sent, ask, settle,
+    createWorkspace: () => workspaceUpdate?.({ type: 'workspace_update', payload: { kind: 'upsert', workspace: { id: 'w-new', name: '重复工作区', workspaceDirectory: '/tmp/x' } } }),
+    createProject: () => projectUpdate?.({ kind: 'upsert', project: { projectId: 'project-1', projectDisplayName: '示例项目', projectRootPath: '/tmp/project' } }),
+    done: async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); },
+  };
 }
+
+test('默认保留新项目一行通知，同路径重复的新工作区不推送', async () => {
+  const f = await runtimeFixture({ chief: true, objects: {} });
+  try {
+    f.createWorkspace();
+    f.createProject();
+    for (let attempt = 0; attempt < 20 && !f.sent.length; attempt++) await f.settle();
+    assert.deepEqual(f.sent.map(item => item.text), ['【升级通知】新项目 · 「示例项目」 · macbook · 请核对项目名称']);
+  } finally { await f.done(); }
+});
 
 test('运行时：提问排队发给幕僚长会话（activeTurnBehavior=queue），不读 webhook 凭据', async () => {
   const f = await runtimeFixture({ chief: true });
@@ -214,7 +245,7 @@ test('运行时：提问排队发给幕僚长会话（activeTurnBehavior=queue�
     assert.equal(f.sent.length, 1);
     assert.equal(f.sent[0]!.agentId, 'chief-1');
     assert.equal((f.sent[0]!.options as { activeTurnBehavior: string }).activeTurnBehavior, 'queue');
-    assert.match(f.sent[0]!.text.split('\n')[0]!, /^【升级通知】提问 · 来源：网页会话 · 主机 macbook · 问题 1$/);
+    assert.match(f.sent[0]!.text.split('\n')[0]!, /^【升级通知】提问 · 「网页会话」 · macbook · 问题 1 · 请提醒用户到原页面回答/);
     assert.equal((await f.runtime.snapshot()).error, null);
   } finally { await f.done(); }
 });
@@ -250,8 +281,9 @@ test('收尾与容量通知器：paseo-agent 通道排队发给幕僚长会话�
     await f.notifier.send('lb_exception', { oldAgentId: 'main', reason: 'needs_review' }, 'lb_exception:main:needs_review:recovery');
     assert.equal(fake.sent.length, 2);
     assert.equal(fake.sent[0]!.agentId, 'chief-new');
-    assert.equal(fake.sent[0]!.text.split('\n')[0], '【升级通知】主会话收尾 · 主机 macmini');
-    assert.equal(fake.sent[1]!.text.split('\n')[0], '【升级通知】换号异常 · 主机 macmini · 原因：needs_review');
+    assert.equal(fake.sent[0]!.text.split('\n')[0], '【升级通知】主会话收尾 · 会话 · macmini · 收尾完成，请更新巡检名单和工单');
+    assert.match(fake.sent[1]!.text, /^【升级通知】换号异常 · 会话 · macmini · 请读回迁移状态与审计/);
+    assert.match(fake.sent[1]!.text, /^reason=needs_review$/m);
     assert.equal(fake.sent[0]!.messageId, 'finalize:main:2702:ok');
     assert.deepEqual(await f.outbox(), []);
     assert.deepEqual((await f.audits()).filter(a => a.phase === 'delivered').map(a => a.event), ['main_finalized', 'lb_exception'], '送达后审计写 delivered');
@@ -264,7 +296,7 @@ test('收尾与容量通知器：幕僚长通道下容量事件只记录、不�
   try {
     await f.notifier.send('capacity', { available: 1 }, 'capacity:1');
     await f.notifier.send('main_migrated', { oldAgentId: 'a' }, 'main_migrated:a::1');
-    assert.deepEqual(fake.sent.map(item => item.text.split('\n')[0]), ['【升级通知】主会话换号 · 主机 macmini']);
+    assert.deepEqual(fake.sent.map(item => item.text.split('\n')[0]), ['【升级通知】主会话换号 · 会话 · macmini · 请更新巡检名单和工单']);
     assert.deepEqual(await f.outbox(), []);
     const audits = await f.audits();
     assert.deepEqual(audits.filter(a => a.event === 'capacity').map(a => a.phase), ['queued', 'recorded-only']);
@@ -337,31 +369,56 @@ function realisticAsked(extra: Partial<Notice> = {}): Notice {
   return base;
 }
 
-test('精简负载：单问提问只留一份问题和选项，去掉 data、questionSummary、paseo_agent_id，不超过 1.5KB', () => {
+test('提问只列一份问题和选项，保留链接、推荐、精确答复键和本人确认限制', () => {
   const n = realisticAsked();
-  const compact = compactPayload(n);
-  const bytes = Buffer.byteLength(JSON.stringify(compact));
-  assert.ok(bytes <= 1500, `精简后 ${bytes} 字节`);
-  assert.ok(Buffer.byteLength(JSON.stringify(webhookPayload(n))) > 3 * bytes, 'webhook 负载明显更大');
-  for (const key of ['data', 'questionSummary', 'paseo_agent_id', 'features', 'provenance', 'permissionId']) assert.equal(compact[key], undefined, key);
-  for (const key of ['schemaVersion', 'event', 'agentId', 'requestId', 'answerVia', 'audience', 'correlationKey', 'at']) assert.notEqual(compact[key], undefined, key);
-  const prompts = compact.prompts as Array<Record<string, unknown>>;
-  assert.equal(prompts.length, 1);
-  assert.equal(prompts[0]!.answerKey, undefined, 'answerKey 与问题相同时不重复');
-  assert.deepEqual((prompts[0]!.options as Array<{ label: string; recommended?: boolean }>).map(o => [o.label, Boolean(o.recommended)]), [['三节都按推荐 (Recommended)', true], ['我在页面上逐节选好再告诉你', false], ['方向不对，我补充意见', false]]);
-  const message = agentMessage(n, () => '2620');
-  assert.ok(Buffer.byteLength(message) < 2000, `整条消息 ${Buffer.byteLength(message)} 字节`);
+  const data = n.data as { name: string };
+  const message = agentMessage({ ...n, data: { ...data, name: 'request_user_input' }, extra: {
+    audience: { ownerOnly: true, category: 'local_confirm', reason: '需要本机确认' }, needId: '2620',
+  } }, undefined, 'srv_local');
+  assert.equal(message.split(n.questionSummary!.text).length, 2, '问题正文只出现一次');
+  assert.match(message, /https:\/\/example\.com\/odd-pages\//);
+  assert.match(message, /选项：三节都按推荐 .*同款面包屑/);
+  assert.match(message, /请提醒用户本人回答（需要本机确认）/);
+  assert.match(message, /^answerVia=paseo-permission$/m);
+  assert.match(message, /^ownerOnly=true$/m);
+  assert.match(message, /^answerKey=录入设计稿$/m);
+  assert.doesNotMatch(message, /结构化负载|toolu_1/);
+  assert.ok(Buffer.byteLength(message) < 1600, `整条消息 ${Buffer.byteLength(message)} 字节`);
 });
 
-test('精简负载：合并通知的成员同样精简；出错事件留截断到 500 字的错误摘要；其他事件的数据放在 detail', () => {
-  const merged = compactPayload(notice({ events: [realisticAsked({ id: 'a' }), notice({ id: 'b', event: 'error', agentId: 'x', data: { turnId: 't', outcome: { kind: 'failed', error: { message: '额'.repeat(800) } } } })] }));
-  const members = merged.events as Array<Record<string, unknown>>;
-  assert.equal(members.length, 2);
-  assert.equal(members[0]!.data, undefined);
-  assert.equal(members[0]!.questionSummary, undefined);
-  assert.equal((members[1]!.error as string).length, 501, '500 字加省略号');
-  assert.equal(compactPayload(notice({ event: 'error', data: { previous: 'running', status: 'error' } })).error, '会话状态：running → error');
-  assert.deepEqual(compactPayload(notice({ event: 'main_migrated', agentId: '', data: { oldAgentId: 'a', newAgentId: 'b', reason: 'five_hour' } })).detail, { oldAgentId: 'a', newAgentId: 'b', reason: 'five_hour' });
+test('保留网页答复链接和去重键，浏览器提问不提供会话权限指令', () => {
+  const message = agentMessage(notice({ agentId: '', data: { source: 'browser', id: 'q1', fingerprint: 'fp1', url: 'https://example.com/chat' } }));
+  assert.match(message, /请提醒用户到原页面回答 · https:\/\/example\.com\/chat/);
+  assert.match(message, /^answerVia=browser-only$/m);
+  assert.match(message, /^correlationKey=browser:q1:fp1$/m);
+  assert.doesNotMatch(message, /^requestId=/m);
+});
+
+test('子会话转发发送行动摘要和请求编号，保留命令退出码和出错链接', () => {
+  const question = sessionMessage(realisticAsked(), { heading: '会话事件通知', sourceServerId: 'srv_child' });
+  assert.match(question, /^【会话事件通知】提问 · /);
+  assert.match(question, /^requestId=p$/m);
+  assert.match(question, /^serverId=srv_child$/m);
+  assert.doesNotMatch(question, /结构化负载|toolu_1/);
+  const shell = sessionMessage(notice({ event: 'error', data: {
+    callId: 'shell-id', status: 'failed', commandFollowup: true,
+    detail: { type: 'shell', exitCode: 128, output: `${'长'.repeat(200)} https://example.com/checks/1` },
+  } }), { heading: '会话事件通知' });
+  assert.match(shell, /命令退出码 128.*https:\/\/example\.com\/checks\/1 · 请核对原会话并处理/);
+  assert.doesNotMatch(shell, /shell-id|commandFollowup/);
+});
+
+test('换号保留新旧会话和异常原因，新建通知省去内部路径和属性', () => {
+  const migrated = agentMessage(notice({ event: 'main_migrated', agentId: '', title: null, data: { oldAgentId: 'a', newAgentId: 'b', fromProvider: 'claude', toProvider: 'claude-2', needId: '152', reason: 'five_hour' } }));
+  assert.match(migrated, /需求 #152.*claude → claude-2.*请更新巡检名单和工单/);
+  assert.match(migrated, /^oldAgentId=a\nnewAgentId=b\nreason=five_hour$/m);
+  const exception = agentMessage(notice({ event: 'lb_exception', agentId: '', title: null, data: { oldAgentId: 'a', reason: 'manual', trigger: 'weekly', shadow: true } }));
+  assert.match(exception, /请记录本次试算/);
+  assert.match(exception, /^shadow=true$/m);
+  const workspace = agentMessage(notice({ event: 'new_workspace', agentId: '', title: null, data: { title: '新工作区', workspaceId: 'w-new', duplicateWorkspaceIds: ['w-old'], path: '/tmp/private' } }));
+  assert.match(workspace, /有 1 个同路径工作区，请核对重复项及命名和阶段/);
+  assert.match(workspace, /^workspaceId=w-new$/m);
+  assert.doesNotMatch(workspace, /w-old|private/);
 });
 
 test('webhook 负载不受影响：仍含原始数据、问题摘要和 paseo_agent_id', () => {
