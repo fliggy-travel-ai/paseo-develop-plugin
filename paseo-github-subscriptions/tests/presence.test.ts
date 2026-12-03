@@ -1454,7 +1454,7 @@ test('1737-presence-fast-switch：慢端口（observe/远程探测各延迟 2 �
 });
 
 test('1737-presence-fast-switch：scan 并行执行 observe/hosts/list，远程语音状态缓存 60 秒且在主机或设置变化时失效，单轮扫描合并写盘', async () => {
-  const { stat } = await import('node:fs/promises');
+  const { stat, utimes } = await import('node:fs/promises');
   const dir = await mkdtemp(join(tmpdir(), 'presence-parallel-cache-'));
   const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
   let now = 10_000_000;
@@ -1558,9 +1558,13 @@ test('1737-presence-fast-switch：scan 并行执行 observe/hosts/list，远程�
     }
     await runtime.refresh();
     assert.equal(runtime.snapshot().questions.length, 8);
-    await eventually(() => (runtime.snapshot().speech?.length ?? 0) >= 1);
+    // 两台远端分别写入语音回执。两条都落盘后才比较空闲扫描的 mtime。
+    await eventually(() => {
+      const speech = runtime.snapshot().speech ?? [];
+      return ['srv_macbook', 'srv_extra'].every(hostId => speech.some(receipt => receipt.hostId === hostId && receipt.played));
+    });
+    await utimes(stateFile, 1, 1);
     const statAfterBatch = await stat(stateFile);
-    await delay(25);
     await runtime.refresh();
     const statAfterIdle = await stat(stateFile);
     assert.equal(statAfterIdle.mtimeMs, statAfterBatch.mtimeMs, '无状态变化的空闲扫描不应重复写盘');
