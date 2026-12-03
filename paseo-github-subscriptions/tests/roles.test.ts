@@ -8,7 +8,7 @@ const run = promisify(execFile);
 const fixture = fileURLToPath(new URL('./fixtures/roles/run.mjs', import.meta.url));
 for (const role of ['provider', 'main', 'legacy']) {
   test(`实例角色 ${role}：只注册该角色的模块`, async () => {
-    const result = await run(process.execPath, ['--experimental-test-module-mocks', '--experimental-transform-types', fixture, role], { timeout: 15_000 });
+    const result = await run(process.execPath, ['--experimental-test-module-mocks', '--experimental-strip-types', '--import', './tests/load-vendor-types.mjs', fixture, role], { timeout: 15_000 });
     assert.equal(result.stdout, '');
   });
 }

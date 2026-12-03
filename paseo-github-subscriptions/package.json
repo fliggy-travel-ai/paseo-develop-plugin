@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./tests/resolve-js-to-ts.mjs --experimental-transform-types --test --test-timeout=60000 ${PASEO_TEST_CONCURRENCY:+--test-concurrency=\"$PASEO_TEST_CONCURRENCY\"} tests/*.test.ts tests/*.test.mjs",
+    "test": "node --import ./tests/load-vendor-types.mjs --experimental-strip-types --test --test-timeout=60000 ${PASEO_TEST_CONCURRENCY:+--test-concurrency=\"$PASEO_TEST_CONCURRENCY\"} tests/*.test.ts tests/*.test.mjs",
     "check": "npm run typecheck && npm run boundaries && npm test && npm run scan",
     "boundaries": "node --experimental-strip-types scripts/check-plugin-boundaries.ts",
     "check:paseo": "node scripts/check-paseo-load.mjs",
