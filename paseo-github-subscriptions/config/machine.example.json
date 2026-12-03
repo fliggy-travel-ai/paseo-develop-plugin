@@ -152,6 +152,7 @@
     "exclude": [],
     "liveMaxAgeMinutes": 10,
     "pace": true,
+    "algorithm": "shadow",
     "migration": {
       "mode": "off"
     }

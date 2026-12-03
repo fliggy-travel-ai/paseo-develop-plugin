@@ -103,6 +103,9 @@ try {
   record('快照：影子模式、工具注入已开、令牌来自文件且只显示前缀', { shadow: first.preferences.shadow, toolInjection: first.toolInjection, tokenPrefix: first.token.prefix });
   assert.deepEqual(await rpc('subscriptions.remove', { id: 'sub_missing' }), { removed: false });
   record('其余 RPC 都已注册并可调用');
+  const peerLoad = await rpc<{ accounts: unknown[]; unresolved: boolean }>('capacity.peer-load', { keys: [] });
+  assert.deepEqual(peerLoad, { accounts: [], unresolved: false });
+  record('远端容量识别 RPC 已注册，空账号列表不返回会话信息');
   const browser = await rpc<BrowserSnapshot>('browser.snapshot');
   assert.equal(browser.settings.enabled, false);
   assert.equal(browser.connected, false);
