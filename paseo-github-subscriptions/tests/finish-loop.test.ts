@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginHookPayload } from '@getpaseo/plugin/server';
@@ -65,9 +67,27 @@ test('撤回仅命中当前排队的反向空转通知', () => {
   assert.equal(candidate(queueItem, { ...queueItem, id: 'user-prompt', sender: { kind: 'user' } }), null);
 });
 
-for (const { supported, humanInput } of [{ supported: false, humanInput: false }, { supported: true, humanInput: false }, { supported: true, humanInput: true }]) {
-  test(`模块每起事件只向幕僚长告警一次，队列能力 ${supported}，有人工输入 ${humanInput}`, async () => {
+const cases = [
+  { name: '0.18.2 幕僚长正常', delivery: 'queued' },
+  { name: '0.19.0 可以撤回', supported: true, delivery: 'queued' },
+  { name: '0.19.0 有人工输入', supported: true, humanInput: true, delivery: 'queued' },
+  { name: '0.18.2 幕僚长在空转中', chief: 'in-loop', delivery: 'webhook-accepted' },
+  { name: '找不到幕僚长', chief: 'missing', delivery: 'webhook-accepted' },
+  { name: '幕僚长通道不可用', chief: 'unavailable', delivery: 'webhook-accepted' },
+  { name: 'Webhook 拒绝请求', chief: 'in-loop', webhookStatus: 500, delivery: 'webhook-unconfirmed' },
+  { name: 'Webhook 凭据不可用', chief: 'in-loop', webhookConfigured: false, delivery: 'webhook-unavailable' },
+  { name: '幕僚长发送结果未知', chief: 'unknown', delivery: 'unknown' },
+] as const;
+
+for (const entry of cases) {
+  const { name, delivery } = entry;
+  const supported = 'supported' in entry && entry.supported;
+  const humanInput = 'humanInput' in entry && entry.humanInput;
+  const chief = 'chief' in entry ? entry.chief : 'normal';
+  const webhookStatus = 'webhookStatus' in entry ? entry.webhookStatus : 200;
+  test(`模块每起事件只告警一次：${name}`, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'finish-loop-test-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
     type Turn = PluginHookPayload<'agent.turn.after'>;
     let hook: ((event: Turn) => Promise<unknown>) | undefined;
     let alert: (() => string | null) | undefined;
@@ -75,6 +95,32 @@ for (const { supported, humanInput } of [{ supported: false, humanInput: false }
     const sends: Array<[string, string]> = [];
     const withdrawals: Array<[string, string]> = [];
     const failures: unknown[] = [];
+    const requests: Array<{
+      id: string | undefined;
+      auth: string | undefined;
+      payload: { event: string; needsUser: boolean; correlationKey: string; data: { outcome: { error: { message: string } } } };
+    }> = [];
+    const webhook = createServer(async (req, res) => {
+      let body = '';
+      for await (const part of req) body += part;
+      requests.push({ id: req.headers['idempotency-key'] as string | undefined, auth: req.headers['x-fixture-auth'] as string | undefined, payload: JSON.parse(body) });
+      res.writeHead(webhookStatus).end();
+    });
+    const urlEnv = 'FINISH_LOOP_FIXTURE_URL';
+    const authEnv = 'FINISH_LOOP_FIXTURE_AUTH';
+    const savedEnv = [process.env[urlEnv], process.env[authEnv]];
+    webhook.listen(0, '127.0.0.1');
+    await once(webhook, 'listening');
+    process.env[urlEnv] = `http://127.0.0.1:${(webhook.address() as { port: number }).port}`;
+    process.env[authEnv] = 'X-Fixture-Auth: fixture';
+    t.after(async () => {
+      for (const [index, key] of [urlEnv, authEnv].entries()) {
+        if (savedEnv[index] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[index];
+      }
+      webhook.closeAllConnections();
+      await new Promise<void>(resolve => webhook.close(() => resolve()));
+    });
     const subscriptions = new Map<string, (value: PaseoAgentQueueState) => void>();
     const after = new Map<string, Entry[]>();
     const item = (id: string, sender: string): PaseoAgentQueueState['items'][number] => ({
@@ -84,11 +130,20 @@ for (const { supported, humanInput } of [{ supported: false, humanInput: false }
     const target = { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' } };
     const page = (entries: unknown[]) => ({ entries, pageInfo: { hasMore: false } });
     const paseo = {
-      workspaces: { list: async () => page([{ id: 'chief-workspace', labels: ['幕僚长'] }]) },
+      workspaces: { list: async () => {
+        if (chief === 'unavailable') throw Error('读取失败');
+        return page([{ id: 'chief-workspace', labels: ['幕僚长'] }]);
+      } },
       agents: {
-        list: async () => page(['A', 'chief'].map(id => ({ agent: { id, labels: target.agentLabels, workspaceId: 'chief-workspace' } }))),
+        list: async () => {
+          const ids = chief === 'missing' ? [] : chief === 'in-loop' ? ['A'] : ['A', 'chief'];
+          return page(ids.map(id => ({ agent: { id, labels: target.agentLabels, workspaceId: 'chief-workspace' } })));
+        },
         ref: (id: string) => ({
-          send: async (text: string) => { sends.push([id, text]); },
+          send: async (text: string) => {
+            sends.push([id, text]);
+            if (chief === 'unknown') throw Error('发送结果未知');
+          },
           queue: {
             subscribe: (callback: (value: PaseoAgentQueueState) => void) => { subscriptions.set(id, callback); return () => subscriptions.delete(id); },
             list: async () => ({ held: false, items: id === 'B' ? [item('next', 'A')] : [] }),
@@ -112,7 +167,9 @@ for (const { supported, humanInput } of [{ supported: false, humanInput: false }
     const stop = finishLoopModule.register({
       stateDirectory: directory,
       services: { daemon: { ready: async () => ({ paseo, client }) } },
-      machine: { section: () => ({ ok: true, value: { target } }) },
+      machine: { section: () => ({
+        ok: true, value: { target, webhook: 'webhookConfigured' in entry ? undefined : { urlEnv, authEnv } },
+      }) },
       server: { addHook: (_name: string, handler: typeof hook) => { hook = handler; return () => { hook = undefined; }; } },
       alert: (read: typeof alert) => { alert = read; },
       fail: (error: unknown) => failures.push(error),
@@ -140,21 +197,35 @@ for (const { supported, humanInput } of [{ supported: false, humanInput: false }
         ]);
         await hook!({ agent: { id }, turnId, outcome: { kind: 'completed' } } as Turn);
         await until(() => finished >= index);
-        if (index === 8) await until(() => sends.length === 1);
+        if (index === 8) await until(() => !!alert?.() && !alert?.()?.includes('发送结果待确认'));
       }
       await stop?.();
       const saved = JSON.parse(await readFile(join(directory, 'finish-loop', 'incidents.json'), 'utf8')).incidents;
       assert.equal(saved.length, 1);
       assert.deepEqual(failures, []);
-      assert.deepEqual(sends.map(([id]) => id), ['chief']);
-      assert.match(sends[0]![1], /会话 B ↔ A.*来回 4 轮/);
-      assert.equal(sends[0]![1].split('\n').length, 1);
-      assert.match(alert?.() ?? '', /已提交幕僚长队列/);
+      assert.equal(saved[0].delivery, delivery);
+      assert.deepEqual(sends.map(([id]) => id), delivery === 'queued' || delivery === 'unknown' ? ['chief'] : []);
+      assert.equal(requests.length, delivery === 'webhook-accepted' || delivery === 'webhook-unconfirmed' ? 1 : 0);
+      const request = requests[0];
+      if (request) {
+        assert.equal(request.id, saved[0].id);
+        assert.equal(request.auth, 'fixture');
+        assert.equal(request.payload.event, 'error');
+        assert.equal(request.payload.needsUser, true);
+        assert.equal(request.payload.correlationKey, saved[0].id);
+      }
+      const line = sends[0]?.[1] ?? request?.payload.data.outcome.error.message;
+      if (line) {
+        assert.match(line, /会话 B ↔ A.*来回 4 轮/);
+        assert.equal(line.split('\n').length, 1);
+        assert.ok(alert?.()?.startsWith(line), '控制台与实际告警使用同一行');
+      }
+      if (delivery === 'webhook-accepted') assert.match(alert?.() ?? '', /Webhook 已接受告警/);
+      if (delivery === 'webhook-unconfirmed' || delivery === 'webhook-unavailable') assert.match(alert?.() ?? '', /已保留控制台告警/);
       assert.deepEqual(withdrawals, supported && !humanInput ? [['B', 'next']] : []);
       assert.equal(saved[0].withdrawal, supported && !humanInput ? 'withdrawn' : undefined);
     } finally {
       await stop?.();
-      await rm(directory, { recursive: true, force: true });
     }
   });
 }

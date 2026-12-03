@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { questionSummary } from '../../notify/protocol.ts';
 import { atomicWrite } from '../../storage.ts';
 import { channelOpener, pickTarget } from '../answer-escalation/agent-channel.ts';
-import type { EscalationSection } from '../answer-escalation/config.ts';
+import type { EscalationSection, EscalationTarget } from '../answer-escalation/config.ts';
+import { postNotice, webhookCredentials } from '../answer-escalation/webhook.ts';
 import { isMainInstance, type Context, type Module } from '../types.ts';
 import { appendSample, confirmed, pairKey, readSample, WINDOW_MS, type Sample } from './detect.ts';
 import { lowerPriority, watchPair, withdrawalCandidate } from './queue.ts';
@@ -18,7 +20,8 @@ const IncidentSchema = z.object({
   firstAt: z.number().finite(),
   lastAt: z.number().finite(),
   trips: z.number().int().positive(),
-  delivery: z.enum(['started', 'queued', 'target-missing', 'target-in-loop', 'unknown', 'unavailable']),
+  delivery: z.enum(['started', 'queued', 'target-missing', 'target-in-loop', 'unknown', 'unavailable',
+    'webhook-accepted', 'webhook-unavailable', 'webhook-unconfirmed']),
   withdrawal: z.enum(['started', 'withdrawn', 'already_dispatching', 'not_found', 'unknown']).optional(),
 });
 type Incident = z.infer<typeof IncidentSchema>;
@@ -38,10 +41,7 @@ function alertLine(incident: Incident) {
   return `【升级通知】完成通知空转 · 会话 ${left} ↔ ${right} · 来回 ${incident.trips} 轮 · 持续 ${seconds} 秒 · 请核对双方并人工处理空转，后续转达关闭完成订阅`;
 }
 
-async function deliver(context: Context, incident: Incident, localServerId: string, signal: AbortSignal): Promise<Incident['delivery']> {
-  const section = context.machine.section<EscalationSection>('escalation');
-  if (!section.ok) return 'unavailable';
-  const target = section.value.target;
+async function deliverToChief(context: Context, target: EscalationTarget, incident: Incident, line: string, localServerId: string, signal: AbortSignal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
   const open = channelOpener(() => context.services.daemon.ready(), deadline);
   let host;
@@ -55,13 +55,40 @@ async function deliver(context: Context, incident: Incident, localServerId: stri
     const chief = pickTarget(target, workspaces, eligible);
     if (!chief) return local && pickTarget(target, workspaces, agents) ? 'target-in-loop' : 'target-missing';
     if (deadline.aborted) return 'unavailable';
-    try { await host.send(chief.id, alertLine(incident), incident.id); }
+    try { await host.send(chief.id, line, incident.id); }
     catch { return 'unknown'; }
     return 'queued';
   } catch {
     return 'unavailable';
   } finally {
     await host.close?.().catch(() => {});
+  }
+}
+
+async function deliver(context: Context, incident: Incident, localServerId: string, signal: AbortSignal): Promise<Incident['delivery']> {
+  const section = context.machine.section<EscalationSection>('escalation');
+  if (!section.ok) return 'unavailable';
+  const line = alertLine(incident);
+  const chief = await deliverToChief(context, section.value.target, incident, line, localServerId, signal);
+  // 已提交或结果未知时保留原回执，避免两条通道都唤醒用户。
+  if (chief === 'queued' || chief === 'unknown' || signal.aborted) return chief;
+  let credentials;
+  try { credentials = await webhookCredentials(section.value.webhook); }
+  catch { return 'webhook-unavailable'; }
+  if (signal.aborted) return chief;
+  try {
+    await postNotice({
+      id: incident.id, key: incident.id, event: 'error', agentId: '',
+      hostId: localServerId, machine: context.machine.machine ?? 'local',
+      workspaceId: null, title: null, provider: null, permissionId: null,
+      firstSeenAt: new Date(incident.firstAt).toISOString(), answeredBy: null, provenance: 'recorded',
+      questionSummary: questionSummary(null), needsUser: true, wake: 'immediate',
+      coalesceWindowSeconds: 0, at: incident.lastAt,
+      data: { outcome: { kind: 'failed', error: { message: line } } },
+    }, credentials, signal);
+    return 'webhook-accepted';
+  } catch {
+    return 'webhook-unconfirmed';
   }
 }
 
@@ -72,6 +99,9 @@ const DELIVERY_STATUS: Record<Incident['delivery'], string> = {
   'target-in-loop': '幕僚长会话在空转中，已保留控制台告警',
   unknown: '幕僚长通知结果未知',
   unavailable: '幕僚长通道不可用',
+  'webhook-accepted': '升级通知 Webhook 已接受告警',
+  'webhook-unavailable': '升级通知 Webhook 凭据不可用，已保留控制台告警',
+  'webhook-unconfirmed': '升级通知 Webhook 未确认送达，已保留控制台告警',
 };
 const WITHDRAWAL_STATUS: Record<NonNullable<Incident['withdrawal']>, string> = {
   started: '撤回结果待确认',
