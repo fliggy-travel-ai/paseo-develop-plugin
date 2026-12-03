@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { NotifyConfig as Config, Target } from "./config.ts";
 import {
   needsUser,
+  summarizeShellNotice,
   questionSummary,
   wakePolicy,
   type Actor,
@@ -221,6 +222,7 @@ export class Engine {
     )
       return;
     const agent = this.state.agents![agentId];
+    data = summarizeShellNotice(data) ?? data;
     const notice: Notice = {
       id: randomUUID(),
       key,
@@ -435,8 +437,14 @@ export class Engine {
       }
     }
     for(const job of this.state.outbox){
-      this.normalizeMainNotice(job.notice);
-      for(const member of job.notice.events||[])this.normalizeMainNotice(member);
+      for (const notice of [job.notice, ...(job.notice.events ?? [])]) {
+        const shell = summarizeShellNotice(notice.data);
+        if (shell) {
+          notice.data = shell;
+          notice.needsUser = shell.commandFollowup;
+        }
+        this.normalizeMainNotice(notice);
+      }
       const n=job.notice;if(n.target?.agentId===n.agentId&&!this.config.children[n.agentId]&&!this.state.agents![n.agentId]?.parentAgentId)delete n.target;
     }
     const windowMs = (this.config.coalesceWindowSeconds || 0) * 1000;

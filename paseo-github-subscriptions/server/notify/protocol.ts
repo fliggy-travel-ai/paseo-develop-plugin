@@ -32,9 +32,46 @@ export interface WorkspaceInfo {
   labels?: string[];
   path?: string;
 }
+const FOLLOWUP = /(?:合并|merge)[\s\S]*\bmaster\b|\bmaster\b[\s\S]*(?:合并|merge)|复盘|retrospect|post.?mortem/i;
+
+/** 只匹配执行文本。提交说明等 heredoc 正文可能提到复盘，但不代表正在执行复盘。 */
+function commandNeedsUser(command: string): boolean {
+  const heredocs: Array<{ delimiter: string; stripTabs: boolean }> = [];
+  for (const line of command.split('\n')) {
+    const pending = heredocs[0];
+    if (pending) {
+      if ((pending.stripTabs ? line.replace(/^\t+/, '') : line) === pending.delimiter) heredocs.shift();
+      continue;
+    }
+    if (FOLLOWUP.test(line)) return true;
+    for (const match of line.matchAll(/(?<!<)<<(-?)(?!<)\s*(?:'([^']+)'|"([^"]+)"|\\?([\w-]+))/g)) {
+      heredocs.push({ delimiter: (match[2] ?? match[3] ?? match[4])!, stripTabs: match[1] === '-' });
+    }
+  }
+  return false;
+}
+
+export const COMMAND_OUTPUT_LIMIT = 512;
+export function summarizeShellNotice(data: unknown) {
+  const shell = data as { callId?: unknown; status?: unknown; commandFollowup?: boolean; detail?: { type?: unknown; command?: unknown; output?: unknown; exitCode?: unknown } } | null;
+  if (typeof shell?.callId !== 'string' || shell.detail?.type !== 'shell') return null;
+  const followup = typeof shell.detail.command === 'string' ? commandNeedsUser(shell.detail.command) : shell.commandFollowup === true;
+  const output = followup && typeof shell.detail.output === 'string' ? shell.detail.output : '';
+  return {
+    callId: shell.callId,
+    status: typeof shell.status === 'string' ? shell.status : null,
+    commandFollowup: followup,
+    detail: {
+      type: 'shell',
+      exitCode: typeof shell.detail.exitCode === 'number' ? shell.detail.exitCode : null,
+      ...(output && { output: output.length > COMMAND_OUTPUT_LIMIT ? output.slice(0, COMMAND_OUTPUT_LIMIT - 1) + '…' : output }),
+    },
+  };
+}
+
 export function needsUser(data: unknown): boolean {
-  const text = JSON.stringify(data) || '';
-  return /(?:合并|merge)[\s\S]*\bmaster\b|\bmaster\b[\s\S]*(?:合并|merge)|复盘|retrospect|post.?mortem/i.test(text);
+  const shell = summarizeShellNotice(data);
+  return shell ? shell.commandFollowup : FOLLOWUP.test(JSON.stringify(data) || '');
 }
 export function questionSummary(data: unknown): {
   text: string;

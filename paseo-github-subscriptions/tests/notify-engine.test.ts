@@ -105,3 +105,38 @@ test('提问结束时通知页面记录；已送达但不再等待的提问在�
  f.e.isPending=async()=>{throw Error('断开')};await f.e.reconcilePending(3000);assert.ok(Object.keys(f.e.state.pending).length===1);
  f.resolve();f.e.isPending=async()=>false;await f.e.reconcilePending(3000);assert.deepEqual(f.e.state.pending,{});assert.deepEqual(closed,['main/p1','main/p2']);
 });
+
+test('跨主机转发只按 shell 命令判定，提交说明和普通输出中的复盘只记录', async () => {
+  const { e, sent, audit } = fixture();
+  const target = { agentId: 'main', serverId: 'other-host' };
+  const output = '说明：请复盘；' + '输出'.repeat(32_000);
+  const shell = (command: string) => ({ callId: command.length.toString(), status: 'failed', detail: { type: 'shell', command, output, exitCode: 2 } });
+  await e.enqueue('error', 'child', shell('ls -d node_modules'), 'ls', target, undefined, 0);
+  await e.enqueue('error', 'child', shell("cat > message <<'EOF'\n复盘说明\nEOF\ngit commit -F message && git push"), 'push', target, undefined, 0);
+  await e.enqueue('error', 'child', shell('git merge master'), 'merge', target, undefined, 0);
+  await e.enqueue('error', 'child', shell('echo 请复盘'), 'retro', target, undefined, 0);
+  await e.tick(0);
+
+  const recorded = audit.filter(entry => entry.phase === 'recorded-only');
+  assert.deepEqual(recorded.map(entry => entry.notice.key), ['ls', 'push']);
+  assert.ok(recorded.every(entry => !('output' in entry.notice.data.detail) && !('command' in entry.notice.data.detail)));
+  assert.deepEqual(sent.map(notice => notice.key), ['merge', 'retro']);
+  for (const notice of sent) {
+    const detail = (notice.data as { detail: { output: string } }).detail;
+    assert.equal(detail.output.length, 512);
+    assert.ok(detail.output.endsWith('…'));
+    assert.deepEqual(notice.target, target);
+  }
+});
+
+test('旧队列按当前 shell 规则重判并限制可转发输出', async () => {
+  const { e, sent } = fixture();
+  const target = { agentId: 'main', serverId: 'other-host' };
+  for (const [key, command] of [['old-noise', 'git push'], ['old-merge', 'git merge master']]) {
+    await e.enqueue('error', 'child', { summary: '复盘' }, key, target, undefined, 0);
+    e.state.outbox.at(-1)!.notice.data = { callId: key, detail: { type: 'shell', command, output: '复盘'.repeat(1000) } };
+  }
+  await e.tick(0);
+  assert.deepEqual(sent.map(notice => notice.key), ['old-merge']);
+  assert.equal((sent[0]!.data as { detail: { output: string } }).detail.output.length, 512);
+});
