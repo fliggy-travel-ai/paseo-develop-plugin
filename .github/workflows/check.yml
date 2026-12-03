@@ -1,9 +1,9 @@
 name: check
 
 on:
-  pull_request:
+  # 在本仓库分支的提交上运行，避免 fork PR 直接触发共享 runner。
   push:
-    branches: [main]
+    branches: ['**']
 
 permissions:
   contents: read
@@ -14,8 +14,9 @@ concurrency:
 
 jobs:
   plugin:
-    # 插件只在 macOS 的 Paseo 中运行，测试按 macOS 行为编写。
-    runs-on: macos-latest
+    runs-on:
+      group: deepseek-harness
+      labels: [self-hosted, linux, x64, vm-backup]
     defaults:
       run:
         working-directory: paseo-github-subscriptions
@@ -24,13 +25,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: paseo-github-subscriptions/package-lock.json
+      # npm 复用自托管主机上的缓存，避免把整份主机缓存上传到 GitHub。
       - run: npm ci --ignore-scripts
       - run: npm run check
 
   cloud-session:
-    runs-on: ubuntu-latest
+    runs-on:
+      group: deepseek-harness
+      labels: [self-hosted, linux, x64, vm-backup]
     defaults:
       run:
         working-directory: paseo-cloud-session/cloud
@@ -39,8 +41,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: paseo-cloud-session/cloud/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
