@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import type { CapacitySession } from '../shared/capacity.ts';
 import { calculate, stageTargets, targets, type Account, type Tier } from '../server/modules/capacity/model.ts';
-import { estimateCapacity, estimateWindow, HOUR, stageRates } from '../server/modules/capacity/stage-model.ts';
+import { estimateCapacity, estimateWindow, HOUR, stageRates, type Reading } from '../server/modules/capacity/stage-model.ts';
 import { sessionStage } from '../server/modules/capacity/session-load.ts';
 
 const now = Date.parse('2026-12-03T06:00:00Z');
@@ -10,13 +10,13 @@ const date = (hours: number) => new Date(now + hours * HOUR).toISOString();
 const session = (id: string, role: CapacitySession['role'] = 'main'): CapacitySession =>
   ({ id, hostId: 'h1', provider: 'fixture-claude', status: 'running', role, stage: 'heavy' });
 
-function quote(input: { provider?: string; short?: number; shortHours?: number; weekly?: number; weekHours?: number; tier?: Tier; sessions?: CapacitySession[] }) {
+function quote(input: { provider?: string; short?: number; shortHours?: number; weekly?: number; weekHours?: number; tier?: Tier; sessions?: CapacitySession[]; week?: Reading[] }) {
   const { provider = 'fixture-claude', short = 100, shortHours = 5, weekly = 100, weekHours = 168, tier = 'max', sessions = [] } = input;
   const account = calculate({ provider, now, agents: sessions.filter(item => item.role === 'main'),
     report: { fetchedAt: date(0), report: { status: 'available', planLabel: tier,
       windows: [{ id: 'five_hour', remainingPct: short, resetsAt: date(shortHours) },
         { id: 'weekly', remainingPct: weekly, resetsAt: date(weekHours) }] } } });
-  return { ...account, stage: estimateCapacity({ account, sessions, key: provider, now }), allocationAlgorithm: 'stage' } satisfies Account;
+  return { ...account, stage: estimateCapacity({ account, sessions, key: provider, now, week: input.week }), allocationAlgorithm: 'stage' } satisfies Account;
 }
 
 test('按工作区阶段识别主会话；空闲子会话被定时消息唤醒后重新按运行状态计', () => {
@@ -77,4 +77,38 @@ test('窗口速率使用同重置区间的最近读数，忽略回升前和其�
   assert.equal(estimateWindow({ ...window, remainingPct: 99 }, now, now, 5, samples).rateSource, 'window-average');
   assert.equal(estimateWindow({ remainingPct: 70, resetsAt: null }, now, now, 5, []).hoursToReset, 5);
   assert.equal(estimateWindow({ remainingPct: 70, resetsAt: date(0) }, now, now, 5, []).hoursToReset, null);
+});
+
+
+test('周重置后一小时的 2% 消耗不降级，5 小时窗口前半小时也只用阶段预测', () => {
+  const recent = quote({ provider: 'recent', weekly: 98, weekHours: 167, short: 95, shortHours: 4.75 });
+  const mature = quote({ provider: 'mature', weekly: 90, weekHours: 135 });
+  assert.equal(recent.stage.weekly?.actualRatePctPerHour, 2);
+  assert.equal(recent.stage.fiveHour?.actualRatePctPerHour, 20);
+  assert.equal(recent.stage.canAddByStage.heavy, 1);
+  assert.equal(targets([mature, recent], '')[0]?.provider, 'recent');
+  assert.equal(recent.stage.weekly?.constraintRateSource, 'stage-prediction');
+  assert.equal(recent.stage.fiveHour?.constraintRateSource, 'stage-prediction');
+
+  const threshold = quote({ weekly: 98, weekHours: 144, short: 90, shortHours: 4.5 });
+  assert.equal(threshold.stage.weekly?.constraintRateSource, 'window-average');
+  assert.equal(threshold.stage.fiveHour?.constraintRateSource, 'window-average');
+  assert.equal(threshold.stage.canAddByStage.heavy, 0);
+});
+
+test('周窗口近 3 小时的高消耗只展示，约束和排名用满 24 小时的窗口平均', () => {
+  const weekHours = 120;
+  const weekly = 90;
+  const week = [-2.5, -2, -1.5, -1, -0.5].map(hours => ({
+    at: now + hours * HOUR,
+    window: { remainingPct: weekly - 2 * hours, resetsAt: date(weekHours) },
+  }));
+  const recent = quote({ provider: 'recent-spike', weekly, weekHours, week });
+  const steady = quote({ provider: 'steady', weekly: 87, weekHours });
+  assert.equal(recent.stage.weekly?.rateSource, 'regression');
+  assert.equal(recent.stage.weekly?.actualRatePctPerHour, 2);
+  assert.equal(recent.stage.constraints.weeklyMarginPct, 65);
+  assert.equal(recent.stage.canAddByStage.heavy, 1);
+  assert.equal(recent.stage.weekly?.constraintRateSource, 'window-average');
+  assert.equal(targets([steady, recent], '')[0]?.provider, 'recent-spike');
 });

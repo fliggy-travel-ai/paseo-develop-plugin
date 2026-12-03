@@ -4,6 +4,8 @@ import type { Account, Tier } from './model.ts';
 export const HOUR = 3600_000;
 const RESERVE = 15;
 const DEFAULT_LIFETIME = 8;
+const SHORT_MIN_ELAPSED = 0.5;
+const WEEK_MIN_ELAPSED = 24;
 
 export type StageValues = Record<CapacityStage, number>;
 export interface Calibration {
@@ -34,17 +36,24 @@ export interface WindowEstimate extends Window {
   gapPctPerHour: number | null;
   projectedExhaustAt: string | null;
   rateSource: RateSource;
+  constraintRateSource: RateSource | 'stage-prediction';
 }
 export const resetTime = (window: Window) => Date.parse(window.resetsAt ?? '');
+
+function elapsedAtReading(window: Window, fetchedAt: number, duration: number) {
+  const reset = resetTime(window);
+  const elapsed = duration - (reset - fetchedAt) / HOUR;
+  return reset > 0 && elapsed > 0 && elapsed <= duration ? elapsed : 0;
+}
 
 export function estimateWindow(window: Window, now: number, fetchedAt: number, duration: number, samples: Reading[]): WindowEstimate {
   const reset = resetTime(window);
   const hasReset = Number.isFinite(reset) && reset > 0;
   const hours = hasReset ? Math.min(duration, (reset - now) / HOUR) : duration;
-  const elapsed = hasReset ? duration - (reset - fetchedAt) / HOUR : 0;
+  const elapsed = elapsedAtReading(window, fetchedAt, duration);
   let actual: number | null = null;
   let source: RateSource = 'unavailable';
-  if (hours > 0 && elapsed > 0 && elapsed <= duration) {
+  if (hours > 0 && elapsed > 0) {
     actual = (100 - window.remainingPct) / elapsed;
     source = 'window-average';
   } else if (hours > 0 && window.remainingPct === 100) {
@@ -61,7 +70,7 @@ export function estimateWindow(window: Window, now: number, fetchedAt: number, d
     ...window, hoursToReset: hours > 0 ? hours : null, actualRatePctPerHour: actual, evenRatePctPerHour: even,
     gapPctPerHour: even === null || actual === null ? null : even - actual,
     projectedExhaustAt: exhaustion !== null && exhaustion < 8.64e15 ? new Date(exhaustion).toISOString() : null,
-    rateSource: source,
+    rateSource: source, constraintRateSource: 'unavailable',
   };
 }
 
@@ -140,9 +149,18 @@ export function estimateCapacity(input: {
   const weekHours = weekly.hoursToReset;
   if (shortHours === null || weekHours === null) return { ...result, reason: '等待已重置窗口的新读数' };
   const predicted = calibration.background + sessions.reduce((sum, session) => sum + (session.predictedFiveHourPctPerHour ?? 0), 0);
-  const baselineShort = Math.max(predicted, fiveHour.actualRatePctPerHour ?? 0);
+  const observedShort = elapsedAtReading(fiveHour, age, 5) >= SHORT_MIN_ELAPSED
+    ? fiveHour.actualRatePctPerHour : null;
+  const useObservedShort = observedShort !== null && observedShort > predicted;
+  const baselineShort = useObservedShort ? observedShort : predicted;
+  fiveHour.constraintRateSource = useObservedShort ? fiveHour.rateSource : 'stage-prediction';
+
   const k = calibration.conversion;
-  const baselineWeek = weekly.actualRatePctPerHour ?? predicted * k * Math.min(weekHours, DEFAULT_LIFETIME) / weekHours;
+  const elapsedWeek = elapsedAtReading(weekly, age, 168);
+  const useWeekAverage = elapsedWeek >= WEEK_MIN_ELAPSED;
+  const baselineWeek = useWeekAverage ? (100 - weekly.remainingPct) / elapsedWeek
+    : predicted * k * Math.min(weekHours, DEFAULT_LIFETIME) / weekHours;
+  weekly.constraintRateSource = useWeekAverage ? 'window-average' : 'stage-prediction';
   const startup = account.tier === 'max' ? 3 : 15;
   const shortMargin = fiveHour.remainingPct - RESERVE - baselineShort * shortHours;
   const steadyMargin = (100 - RESERVE) - predicted * 5;
