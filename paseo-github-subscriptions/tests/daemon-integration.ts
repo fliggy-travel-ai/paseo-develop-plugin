@@ -25,7 +25,11 @@ const productionFingerprint = () => {
   const path = join(homedir(), '.paseo/config.json');
   return existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16) : 'absent';
 };
+const reportDuration = (phase: string, milliseconds: number) => {
+  console.log(`${phase}耗时：${(milliseconds / 1000).toFixed(3)} 秒`);
+};
 
+const preparationStarted = performance.now();
 const github = await startGithubFixture();
 const harness = await Harness.create({ fixtureUrl: github.url });
 const productionBefore = productionFingerprint();
@@ -34,6 +38,7 @@ let connection: Awaited<ReturnType<Harness['connect']>> | null = null;
 let failure: string | null = null;
 const failures: string[] = [];
 let cleanup: { stopped: boolean; removed: boolean } | null = null;
+let casesStarted: number | null = null;
 let pluginLogs: unknown = null;
 let leakScan: Record<string, boolean> = {};
 const world = github.fixture.world;
@@ -83,6 +88,8 @@ try {
   await harness.stagePlugin();
   await harness.writeToken();
   await harness.startDaemon();
+  casesStarted = performance.now();
+  reportDuration('准备守护进程', casesStarted - preparationStarted);
   record('隔离守护进程在独立端口启动，env 干净且不含 GH_TOKEN', { port: harness.port, tokenInEnvironment: 'GH_TOKEN' in harness.environment() });
   assert.ok(!('GH_TOKEN' in harness.environment()));
 
@@ -429,10 +436,21 @@ try {
   failure = error instanceof Error ? `${error.message}\n${error.stack ?? ''}`.slice(0, 2000) : String(error);
   console.error(`验证失败：${failure}`);
 } finally {
-  await connection?.client.close().catch(() => {});
-  if (!pluginLogs) pluginLogs = await harness.cli(['plugin', 'logs', PLUGIN_ID]).catch(() => null);
-  cleanup = await harness.cleanup().catch(() => ({ stopped: false, removed: false }));
-  await github.close();
+  const cleanupStarted = performance.now();
+  if (casesStarted === null) {
+    reportDuration('准备守护进程', cleanupStarted - preparationStarted);
+    console.log('运行用例耗时：未执行');
+  } else {
+    reportDuration('运行用例', cleanupStarted - casesStarted);
+  }
+  try {
+    await connection?.client.close().catch(() => {});
+    if (!pluginLogs) pluginLogs = await harness.cli(['plugin', 'logs', PLUGIN_ID]).catch(() => null);
+    cleanup = await harness.cleanup().catch(() => ({ stopped: false, removed: false }));
+    await github.close();
+  } finally {
+    reportDuration('清理', performance.now() - cleanupStarted);
+  }
   const productionAfter = productionFingerprint();
   await mkdir(evidenceDirectory, { recursive: true });
   const result = {
