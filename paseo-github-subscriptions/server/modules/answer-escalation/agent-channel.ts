@@ -2,7 +2,7 @@ import { createPaseoApi } from '@getpaseo/client';
 import type { SharedDaemon } from '../../core/daemon.ts';
 import type { Notice } from '../../notify/engine.ts';
 import { connectRegisteredHost } from '../../notify/peer.ts';
-import { DEFAULT_ESCALATION_TARGET, type EscalationTarget } from './config.ts';
+import type { EscalationTarget } from './config.ts';
 import type { EscalationTargetAlerts } from './target-alerts.ts';
 import { sessionMessage } from '../../notify/session-message.ts';
 
@@ -53,13 +53,14 @@ function createdAt(agent: TargetAgent): number {
 }
 
 /** 全部会话通道共用。列表只决定排序，发送前重读候选以排除期间发生的归档或角色变更。 */
-export async function resolveTarget(host: AgentChannelHost, alerts?: EscalationTargetAlerts): Promise<TargetAgent | null> {
+export async function resolveTarget(host: AgentChannelHost, target: EscalationTarget, alerts?: EscalationTargetAlerts): Promise<TargetAgent | null> {
   const workspaces = await host.workspaces();
   const labeled = new Set(workspaces.filter(w => !w.archivedAt && !w.archivingAt &&
-    w.labels?.includes(DEFAULT_ESCALATION_TARGET.workspaceLabel)).map(w => w.id));
+    w.labels?.includes(target.workspaceLabel)).map(w => w.id));
+  const labels = Object.entries(target.agentLabels);
   const eligible = (agent: TargetAgent) => !agent.archivedAt && !!agent.workspaceId && labeled.has(agent.workspaceId) &&
-    agent.labels?.role === DEFAULT_ESCALATION_TARGET.agentLabels.role;
-  const candidates = (await host.agents(DEFAULT_ESCALATION_TARGET.agentLabels)).filter(eligible);
+    labels.every(([key, value]) => agent.labels?.[key] === value);
+  const candidates = (await host.agents(target.agentLabels)).filter(eligible);
   candidates.sort((left, right) => createdAt(right) - createdAt(left) || left.id.localeCompare(right.id));
   for (const [index, candidate] of candidates.entries()) {
     if (host.signal?.aborted) throw Error('幕僚长通道已停止');
@@ -99,7 +100,7 @@ export function createAgentChannel(deps: AgentChannelDeps): (notice: Notice) => 
     catch { throw new AgentChannelError('连不上幕僚长会话所在主机', 'send-failed'); }
     try {
       let chief: TargetAgent | null;
-      try { chief = await resolveTarget(host, deps.targetAlerts); }
+      try { chief = await resolveTarget(host, deps.target, deps.targetAlerts); }
       catch { throw new AgentChannelError('读取幕僚长会话失败', 'send-failed'); }
       if (!chief) throw new AgentChannelError(`找不到幕僚长会话（工作区标签“${deps.target.workspaceLabel}”）`, 'target-missing');
       // 只有本机的会话编号能和事件来源比较；目标在另一台主机时来源不可能是它。

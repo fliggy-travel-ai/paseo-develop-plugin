@@ -55,9 +55,9 @@ test('配置：默认仍走 webhook（改动前的行为），目标默认是“
   const remote = EscalationSectionSchema.parse({ channel: 'paseo-agent', target: { serverId: 'srv_target' } });
   assert.deepEqual(remote.target, { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' }, serverId: 'srv_target' });
   assert.throws(() => EscalationSectionSchema.parse({ channel: 'grok' }));
-  assert.deepEqual(EscalationSectionSchema.parse({
-    target: { workspaceLabel: '旧配置', agentLabels: { role: 'chief-of-staff' }, serverId: 'srv_target' },
-  }).target, remote.target);
+  assert.deepEqual(EscalationSectionSchema.parse({ target: { workspaceLabel: '协调值班' } }).target, {
+    workspaceLabel: '协调值班', agentLabels: { role: 'coordinator' },
+  });
 });
 
 test('找目标：只取幕僚长工作区中未归档的 coordinator，创建时间相同按编号排序', async () => {
@@ -69,8 +69,33 @@ test('找目标：只取幕僚长工作区中未归档的 coordinator，创建�
     agents: async () => [second, wrongWorkspace, archived, first],
     readAgent: async id => id === second.id ? second : first,
   }).host;
-  assert.equal((await resolveTarget(host))?.id, first.id);
-  assert.equal(await resolveTarget(fakeHost({ workspaces: async () => [] }).host), null);
+  assert.equal((await resolveTarget(host, DEFAULT_ESCALATION_TARGET))?.id, first.id);
+  assert.equal(await resolveTarget(fakeHost({ workspaces: async () => [] }).host, DEFAULT_ESCALATION_TARGET), null);
+});
+
+test('自定义目标标签参与宿主筛选、最新候选选择和投递前重读', async () => {
+  const configured = { workspaceLabel: '协调值班', agentLabels: { role: 'dispatcher', shift: 'primary' }, serverId: 'srv_target' };
+  const { target } = EscalationSectionSchema.parse({ target: configured });
+  assert.deepEqual(target, configured);
+  const current = { ...agents[1]!, id: 'on-call', workspaceId: 'on-call-workspace', labels: target.agentLabels };
+  const older = { ...current, id: 'previous-on-call', createdAt: '2026-12-01T00:00:00.000Z' };
+  const latest = { ...current, id: 'changed-shift', createdAt: '2026-12-04T00:00:00.000Z' };
+  const disqualified = { ...latest, id: 'backup', labels: { ...target.agentLabels, shift: 'backup' } };
+  const fake = fakeHost({
+    workspaces: async () => [...workspaces, { id: current.workspaceId, labels: [target.workspaceLabel] }],
+    agents: async labels => {
+      assert.deepEqual(labels, configured.agentLabels);
+      return [agents[1]!, older, latest, disqualified, current];
+    },
+    readAgent: async id => id === latest.id ? { ...latest, labels: disqualified.labels } :
+      [older, current].find(agent => agent.id === id) ?? null,
+  });
+  const send = createAgentChannel({ target, open: async id => {
+    assert.equal(id, configured.serverId);
+    return fake.host;
+  } });
+  assert.equal((await send(notice())).agentId, current.id);
+  assert.deepEqual(fake.sent.map(item => item.agentId), [current.id]);
 });
 
 test('列表读完后若最新候选已归档，投给重读后仍有效的候选', async () => {

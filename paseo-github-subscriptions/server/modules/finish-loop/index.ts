@@ -50,7 +50,7 @@ async function deliverToChief(context: Context, target: EscalationTarget, incide
   try { host = await open(target.serverId); }
   catch { return 'unavailable'; }
   try {
-    const chief = await resolveTarget(host, context.services.main?.escalationTargets);
+    const chief = await resolveTarget(host, target, context.services.main?.escalationTargets);
     if (!chief) return 'target-missing';
     const local = !target.serverId || target.serverId === localServerId;
     if (local && incident.agents.includes(chief.id)) return 'target-in-loop';

@@ -42,8 +42,7 @@ export async function lowerPriority(client: DaemonClient, paseo: PaseoApi, local
   if (mains.length !== 1) return null;
   const main = mains[0]!;
   const chief = main === left ? right : left;
-  if (chief.labels?.role !== 'coordinator' || !chief.workspaceId) return null;
-  const current = await resolveTarget(channelHost(paseo, signal));
+  const current = await resolveTarget(channelHost(paseo, signal), target);
   return current?.id === chief.id ? { recipientId: chief.id, senderId: main.id } : null;
 }
 

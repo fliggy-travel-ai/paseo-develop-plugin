@@ -6,13 +6,13 @@ import { WebhookConfigSchema } from './webhook.ts';
 
 export const DEFAULT_ESCALATION_TARGET = { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' } };
 
-/** 旧配置中的匹配字段继续可读，候选使用统一的总协调条件。 */
+/** 目标主机和候选的工作区、会话标签；不填写时使用默认标签。 */
 export const EscalationTargetSchema = z.strictObject({
-  workspaceLabel: z.string().min(1).optional(),
-  agentLabels: z.record(z.string(), z.string()).optional(),
+  workspaceLabel: z.string().min(1).default(DEFAULT_ESCALATION_TARGET.workspaceLabel),
+  agentLabels: z.record(z.string(), z.string()).default(DEFAULT_ESCALATION_TARGET.agentLabels),
   /** 目标会话所在主机的 serverId（经已登记主机通道发送）。不写表示本机。 */
   serverId: z.string().min(1).optional(),
-}).transform(({ serverId }) => ({ ...DEFAULT_ESCALATION_TARGET, ...(serverId ? { serverId } : {}) }));
+});
 export type EscalationTarget = z.infer<typeof EscalationTargetSchema>;
 
 /**

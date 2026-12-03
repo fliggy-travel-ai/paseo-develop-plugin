@@ -649,7 +649,7 @@ export class EscalationRuntime {
       try {
         const host = await channelOpener(async () => handles, this.lifetime.signal)(target.serverId);
         let chief;
-        try { chief = await resolveTarget(host, this.options.targetAlerts); }
+        try { chief = await resolveTarget(host, target, this.options.targetAlerts); }
         finally { await host.close?.().catch(() => {}); }
         value = { found: Boolean(chief), agentId: chief?.id ?? null, title: chief?.title ?? null, host: await this.hostName(handles.client, target.serverId), ...base, error: null };
       } catch { value = { found: false, agentId: null, title: null, host: null, ...base, error: '连不上目标主机或读不到会话列表' }; }

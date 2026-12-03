@@ -95,7 +95,7 @@
 - **旧插件保护**：旧插件 `event-notifications` 仍启用时本模块不启动、不发送（避免同一事件发两次），编辑面板显示“旧插件仍启用，先停用”。停用旧插件后重载本插件才开始发送。
 - **投递通道**：`machine.json` 的 `escalation.channel` 选 `webhook`（默认）或 `paseo-agent`（发给幕僚长会话）。
 - **幕僚长会话通道**（`paseo-agent`）：
-  - 找目标：在目标主机的未归档「幕僚长」标签工作区中查找未归档的 `role=coordinator` 会话。取创建时间最新的一个，创建时间相同按会话编号升序选取。发送前重新读取目标；候选已归档时检查下一位。旧配置里的 `workspaceLabel` 和 `agentLabels` 字段仍可读，候选条件统一按本规则计算。
+  - 找目标：在目标主机上按 `escalation.target.workspaceLabel` 筛选未归档工作区，再选出满足 `agentLabels` 全部键值的未归档会话。两项默认分别是「幕僚长」和 `role=coordinator`。取创建时间最新的一个，创建时间相同按会话编号升序选取。发送前重新读取目标；候选已归档时检查下一位。
   - 目标主机：`escalation.target.serverId` 不写表示本机；写另一台主机的 serverId 时，经已登记主机通道发送（与子会话事件转发相同的通道）。两台主机都发给 Mac mini 上的幕僚长时，只在 MacBook 上写 Mac mini 的 serverId。
   - 多候选告警：升级通知面板列出当前候选编号。插件日志按候选编号集合每主机只记录一次，去重记录在 `escalation/target-alerts.json`。重新读取时只剩一个或没有候选，面板撤下告警。升级通知、测试通知、完成通知空转、宿主兼容性、收尾和换号共用这个查找规则。
   - 发送：排队送达（`activeTurnBehavior: queue`），幕僚长正在运行时等这一轮结束。`messageId` 是通知编号。`【升级通知】` 后每个事件一行，包含事件、来源会话或需求、下一步和原链接。合并时用空行分隔各事件。正文后按需要附 `agentId`、`serverId`、`requestId`、`answerVia`、`ownerOnly`、`correlationKey` 等字段，一行一个 `键=值`。不同于题文的精确答复键用 `answerKey`，多题用 `answerKey.N`。字段值的空白和百分号用百分号转义。收尾与换号保留核查需要的会话编号与原因。Webhook 继续使用结构化负载。
