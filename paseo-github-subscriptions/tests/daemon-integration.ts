@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import type { Snapshot } from '../shared/model.ts';
 import type { BrowserSnapshot } from '../shared/browser.ts';
 import { connectDaemon } from '../server/daemon.ts';
-import { QUESTION_HOLD, TOOL_HOLD } from '../server/delivery.ts';
+import { acceptBatch, CONFIRM_HOLD, Dispatcher, QUESTION_HOLD, TOOL_HOLD } from '../server/delivery.ts';
+import { Storage } from '../server/storage.ts';
 import {
   Harness, PLUGIN_ID, TEST_TOKEN, mcpSession, pluginRoot, sleep, startGithubFixture, waitFor, type McpSession,
 } from './daemon-lib.ts';
@@ -311,31 +312,58 @@ try {
     record(`${command} 的工具完成且轮次空闲后立即补送，按编号读回一次`);
   }
 
-  // 用独立会话模拟插件读到空闲后、发信前进入新轮次的临界点。
-  const raceHandle = connection.paseo.agents.ref(bystander.id);
-  assert.notEqual((await raceHandle.refresh())?.agent.status, 'running');
-  await raceHandle.send('ask');
-  await waitFor(async () => { await raceHandle.refresh(); return raceHandle.pendingPermissions?.length; }, '临界时序的新轮次进入提问');
-  const raceId = 'fixture-subscription-race';
-  const receipt = await connection.client.sendAgentMessage(bystander.id, '临界时序验证', { activeTurnBehavior: 'queue', messageId: raceId });
-  assert.equal(receipt.deliveryStatus, 'queued');
-  assert.equal(receipt.activeTurnBehavior, 'queue');
-  // 第一次请求仍在守护进程的内存队列时，用同一编号和正文再次发起请求。
-  const duplicate = connection.client.sendAgentMessage(bystander.id, '临界时序验证', { activeTurnBehavior: 'queue', messageId: raceId });
-  let duplicateResolved = false;
-  void duplicate.then(() => { duplicateResolved = true; }, () => { duplicateResolved = true; });
+  // 用独立状态和会话，在 Dispatcher 读到空闲后、实际发信前进入待答。
+  const { paseo, client } = connection;
+  const raceHandle = paseo.agents.ref(bystander.id);
+  const raceStorage = new Storage(join(harness.base, 'queue-race'));
+  await raceStorage.load();
+  await raceStorage.mutate(state => {
+    state.preferences.shadow = false;
+    state.subscriptions = [{ ...afterReload.subscriptions[0]!, agentId: bystander.id, delivered: 0, lastDelivery: null }];
+  });
+  const raceEvents = livePoll.events.filter(event => deliveryRecord.eventIds.includes(event.id));
+  await acceptBatch(raceStorage, raceEvents, null);
+  const { id: raceId, text: raceText } = raceStorage.state.deliveries[0]!;
+  let permissionId: string | undefined;
+  const raceDispatcher = new Dispatcher(raceStorage, { ...paseo, agents: { ...paseo.agents, ref: () => ({
+    ...raceHandle,
+    async send(text, options) {
+      assert.equal(permissionId, undefined, 'Dispatcher 只提交一次');
+      await raceHandle.send('ask');
+      permissionId = await waitFor(async () => (await raceHandle.refresh())?.agent.pendingPermissions[0]?.id, '临界时序的新轮次进入提问');
+      const receipt = await client.sendAgentMessage(bystander.id, text, options);
+      assert.equal(receipt.deliveryStatus, 'queued');
+      assert.equal(receipt.activeTurnBehavior, 'queue');
+    },
+  }) } }, String);
+  await raceDispatcher.flush();
+  assert.ok(permissionId);
+  assert.deepEqual(raceStorage.state.deliveries.map(({ status, error }) => [status, error]), [['pending', CONFIRM_HOLD]]);
+  assert.equal(raceStorage.state.subscriptions[0]?.delivered, 0, '原生入队回执不代表送达');
+
+  let releaseStarted = false;
+  const duplicate = client.sendAgentMessage(bystander.id, raceText, { activeTurnBehavior: 'queue', messageId: raceId })
+    .then(receipt => ({ receipt, whileAwaiting: !releaseStarted }));
+  void duplicate.catch(() => {});
   await sleep(500);
-  assert.equal(duplicateResolved, false, '同编号请求等待原入队请求结束');
-  assert.equal((await userMessages(bystander.id)).includes('临界时序验证'), false);
-  assert.equal((await raceHandle.refresh())?.agent.pendingPermissions.length, 1);
-  await raceHandle.respondToPermission({ requestId: raceHandle.pendingPermissions![0]!.id, response: { behavior: 'deny', message: '夹具结束提问' } });
-  await waitFor(async () => (await userMessages(bystander.id)).filter(text => text === '临界时序验证').length === 1, '临界入队的消息在轮次结束后送达');
-  const duplicateReceipt = await duplicate;
-  assert.equal(duplicateReceipt.deliveryStatus, undefined, '重复请求复用已完成回执，没有再次入队');
+  assert.equal((await userMessages(bystander.id)).includes(raceText), false);
+  assert.deepEqual((await raceHandle.refresh())?.agent.pendingPermissions.map(request => request.id), [permissionId]);
+  releaseStarted = true;
+  await raceHandle.respondToPermission({ requestId: permissionId, response: { behavior: 'deny', message: '夹具结束提问' } });
+  const { receipt: duplicateReceipt, whileAwaiting } = await duplicate;
+  // 0.19.0 会复用 queued 回执。0.18.2 等原请求结束后返回已完成回执。
+  if (whileAwaiting || duplicateReceipt.deliveryStatus !== undefined) {
+    assert.equal(duplicateReceipt.deliveryStatus, 'queued');
+    assert.equal(duplicateReceipt.activeTurnBehavior, 'queue');
+  }
+  await waitFor(async () => (await userMessages(bystander.id)).includes(raceText), '临界入队的消息在轮次结束后送达');
   await raceHandle.waitForFinish();
+  await raceDispatcher.flush();
+  assert.deepEqual(raceStorage.state.deliveries.map(({ status, error }) => [status, error]), [['delivered', null]]);
+  assert.equal(raceStorage.state.subscriptions[0]?.delivered, 1);
   const raceTimeline = await raceHandle.timeline.refetch({ direction: 'tail', limit: 100 });
   assert.equal(raceTimeline.entries.filter(({ item }) => item.type === 'user_message' && item.clientMessageId === raceId).length, 1);
-  record('无发信会话显式排队先返回 queued，内存等待期间重发同编号，新轮次提问保留，时间线只出现一次');
+  record('内存等待期间重发同编号，保留待答，时间线只出现一次且插件确认送达', { duplicateReceipt: duplicateReceipt.deliveryStatus ?? 'completed', whileAwaiting });
 
   await handle.send('ask');
   await waitFor(async () => { await handle.refresh(); return handle.pendingPermissions?.length; }, '夹具会话进入待答');
