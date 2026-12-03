@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRolesReader, isChildSession, isMainSession, lookupFrom, parentLink, parseWorkspaceRoles, resolveForwardTarget, type RoleAgent } from '../server/core/session-roles.ts';
@@ -81,8 +81,11 @@ test('读取器按修改时间缓存；文件不存在或损坏时都抛错，�
     mkdirSync(join(home, 'projects'));
     const file = join(home, 'projects', 'workspaces.json');
     writeFileSync(file, JSON.stringify([{ workspaceId: 'w1', pinnedAt: 'x' }]));
+    // 两次写入可能落在同一个文件系统时钟刻度上。
+    utimesSync(file, 1, 1);
     assert.deepEqual([...(await reader.read()).pinned], ['w1']);
     writeFileSync(file, '{坏');
+    utimesSync(file, 2, 2);
     await assert.rejects(reader.read());
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

@@ -140,9 +140,10 @@ test("保存 webhook 失败时只抛通用提示，不带地址、鉴权头或�
   await assert.rejects(storeWebhookCredentials(undefined, { url: SECRET_URL, auth: SECRET_AUTH }, async () => {}), /Keychain/);
 });
 
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { buildAskedExtra } from "../server/modules/answer-escalation/webhook.ts";
 import { EscalationRecords } from "../server/modules/answer-escalation/records.ts";
 import { EscalationRuntime } from "../server/modules/answer-escalation/runtime.ts";
@@ -254,7 +255,8 @@ test("asked 负载扩展字段：覆盖 AskUserQuestion、request_user_input、r
   assert.equal((cloudExtra.prompts as Array<{ answerKey: string }>)[0]!.answerKey, "先验证哪个模块？");
 });
 
-test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal 生命周期，且 newObjects=false 时仍维护工作区标题", async () => {
+test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal 生命周期，且 newObjects=false 时仍维护工作区标题", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.parse("2026-11-04T12:00:00+08:00") });
   const dir = await mkdtemp(join(tmpdir(), "esc-ext-test-"));
   let workspacesListed = false;
   let serverRef: ReturnType<typeof createServer> | null = null;
@@ -271,8 +273,18 @@ test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal �
   const port = (serverRef.address() as { port: number }).port;
 
   try {
+    type TurnEnd = PluginHookEvents["agent.turn.after"];
+    let onTurnEnd: ((event: TurnEnd) => Promise<void>) | undefined;
     const fakeServer = {
-      addHook: () => () => {},
+      addHook: (name: string, handler: NonNullable<typeof onTurnEnd>) => {
+        if (name === "agent.turn.after") onTurnEnd = handler;
+        return () => {};
+      },
+    };
+    // 完成事件排在已提交的动作之后，并等待升级检查及写盘完成。
+    const tick = async () => {
+      assert.ok(onTurnEnd);
+      await onTurnEnd({ agent: { id: "agent-main-1" }, turnId: "test-turn", outcome: { kind: "completed" } } as TurnEnd);
     };
 
     const fakePaseo = {
@@ -411,9 +423,7 @@ test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal �
         ],
       });
 
-      for (let i = 0; i < 60 && receivedPayloads.length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 25));
-      }
+      await tick();
       assert.equal(receivedPayloads.length, 1, "独立网页提问应投递到 Webhook");
       const extPayload = receivedPayloads[0]!;
       assert.equal(extPayload.event, "asked");
@@ -438,18 +448,19 @@ test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal �
       assert.equal(snapBefore.pendingEvents[0]!.agentId, "");
       assert.equal(extPayload.correlationKey, "browser:browser:q-ext-1:fp-ext-1");
       runtime.closeExternal("browser:q-ext-1");
-      await new Promise((r) => setTimeout(r, 30));
+      await tick();
       const snapAfter = await runtime.snapshot();
       assert.equal(snapAfter.pendingEvents.length, 0, "closeExternal 应结束对应的升级待办记录");
       assert.equal(snapAfter.recentClosures?.[0]?.reason, "提问已回答或已取消");
 
       // 已结束的外部提问重复调用 closeExternal 时不再重复写 state.json
-      const stateStat1 = await stat(join(dir, "state.json"));
-      await new Promise((r) => setTimeout(r, 30));
+      const statePath = join(dir, "state.json");
+      await utimes(statePath, 1, 1);
+      const stateStat1 = await stat(statePath);
       runtime.closeExternal("browser:q-ext-1");
       runtime.closeExternal("browser:never-opened");
-      await new Promise((r) => setTimeout(r, 30));
-      const stateStat2 = await stat(join(dir, "state.json"));
+      await tick();
+      const stateStat2 = await stat(statePath);
       assert.equal(stateStat2.mtimeMs, stateStat1.mtimeMs, "重复调用 closeExternal 不应重写 state.json");
 
       // 3. 验证网页提问同样遵循时段规则：非立即时段且 delayMinutes > 0 时先入 pending 等待，不立即发送
@@ -476,15 +487,13 @@ test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal �
           },
         ],
       });
-      await new Promise((r) => setTimeout(r, 100));
+      await tick();
       assert.equal(receivedPayloads.length, 1, "时段外且未满 delayMinutes 时网页提问不应立即发送");
 
       // 切入立即时段后，等待中的网页提问在下一次 tick 立即升级发出
       runtimeSettings.immediate = [{ days: "daily", from: "00:00", to: "23:59" }];
       runtimeSettings.delayMinutes = 0;
-      for (let i = 0; i < 60 && receivedPayloads.length < 2; i++) {
-        await new Promise((r) => setTimeout(r, 30));
-      }
+      await tick();
       assert.equal(receivedPayloads.length, 2, "进入立即时段后待答网页提问应升级发送");
       assert.equal(receivedPayloads[1]!.requestId, "browser:q-ext-2");
     } finally {

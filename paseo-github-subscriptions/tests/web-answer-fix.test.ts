@@ -170,12 +170,32 @@ function executorEnv() {
     noteCloudConfirmed: input => { confirmations.push(input); },
   };
   let onSleep: (current: number) => void = () => {};
+  let releaseLatePoll: (() => void) | undefined;
   return {
     states, webResults, confirmations, runtime,
     get now() { return now; },
     setOnSleep(fn: (current: number) => void) { onSleep = fn; },
+    async pollLateReceipt() {
+      assert.ok(releaseLatePoll, '执行器应已在等待迟到回执');
+      const release = releaseLatePoll;
+      releaseLatePoll = undefined;
+      now += 1000;
+      release();
+      await Promise.resolve();
+      assert.equal(releaseLatePoll, undefined, '读到迟到回执后应结束跟踪');
+    },
     bridge: { sessions: () => [{ instanceId: 'inst-1', sessionId: 'abc123', lastSeenAt: now }] },
-    options: { clock: () => now, sleep: async (ms: number) => { now += ms; onSleep(now); await new Promise(resolve => setImmediate(resolve)); } },
+    options: {
+      clock: () => now,
+      pollIntervalMs: 500,
+      sleep: (ms: number) => {
+        // 迟到回执每秒检查一次。等测试交付回执后再推进这个时钟。
+        if (ms === 1000) return new Promise<void>(resolve => { releaseLatePoll = resolve; });
+        now += ms;
+        onSleep(now);
+        return new Promise<void>(resolve => setImmediate(resolve));
+      },
+    },
   };
 }
 const request = { webSessionId: 'session_abc123', toolUseId: 'toolu_01', kind: 'question' as const, answers: { 'Which environment?': ['Prod'] }, expected: { toolName: 'AskUserQuestion', input: { questions: [{ question: 'Which environment?', header: 'Env', multiSelect: false, options: [{ label: 'Staging', description: '' }, { label: 'Prod', description: '' }] }] } } };
@@ -195,7 +215,7 @@ test('执行器把网页结果和云端确认交给在线离线问答；审计�
 
     // 迟到回执：扩展结果未知。执行器自己的跟踪循环发现它，不需要等云端确认
     env.states.get('cand-1')!.state = 'unknown';
-    for (let i = 0; i < 20 && !(await executor.audit()).entries.at(-1)!.lateReceipt; i++) await env.options.sleep(1000);
+    await env.pollLateReceipt();
     let entry = (await executor.audit()).entries.at(-1)!;
     assert.deepEqual(entry.webSubmitted, firstSubmitted);
     assert.equal(entry.lateReceipt?.status, 'unknown');
@@ -220,7 +240,7 @@ test('迟到回执为已提交时另记 lateReceipt.status = submitted，并通�
     assert.deepEqual(await executor.answerWebRequest(request), { status: 'unknown', detail: 'no_receipt' });
     const lateAt = new Date(env.now + 2000).toISOString();
     env.states.get('cand-1')!.browserSubmittedAt = lateAt;
-    for (let i = 0; i < 20 && !(await executor.audit()).entries.at(-1)!.lateReceipt; i++) await env.options.sleep(1000);
+    await env.pollLateReceipt();
     const entry = (await executor.audit()).entries.at(-1)!;
     assert.equal(entry.webSubmitted?.detail, 'no_receipt');
     assert.deepEqual(entry.lateReceipt, { at: lateAt, status: 'submitted' });
