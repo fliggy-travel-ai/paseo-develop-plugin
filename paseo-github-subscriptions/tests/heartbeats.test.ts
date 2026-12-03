@@ -489,7 +489,7 @@ test('客户端心跳气泡、代理范围命令与心跳面板：数量为 0 �
         params: { agentId: 'agent-main' },
         context: 'agent',
         revision: 1,
-        tab: { state: undefined, setModified: () => {}, setState: () => {} },
+        tab: { id: 'heartbeat-panel', state: undefined, setModified: () => {}, setState: () => {} },
       });
       assert.ok(element);
 

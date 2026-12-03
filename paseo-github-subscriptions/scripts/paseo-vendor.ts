@@ -14,7 +14,7 @@ export interface PaseoVendor {
 }
 
 export const paseoVendors: PaseoVendor[] = [
-  { plugin: 'claude-usage-source', version: '0.15.0', files: ['server/usage.ts', 'server/stores.ts', 'shared/input.ts', 'icon.svg'] },
+  { plugin: 'claude-usage-source', version: '0.19.0', files: ['server/usage.ts', 'server/stores.ts', 'server/rate-limit.ts', 'shared/input.ts', 'icon.svg'] },
 ];
 
 export const paseoVendorDirectory = (vendorRoot: string, vendor: PaseoVendor) => join(vendorRoot, `paseo-${vendor.version}`, vendor.plugin);

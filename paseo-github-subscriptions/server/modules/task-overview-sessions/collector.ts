@@ -19,7 +19,7 @@ import {
  * - 同一个会话的同一种失败，日志只记一次。
  * - 对每个被跟踪的会话订阅时间线：任何事件更新最后活动时间；`todo` 条目替换待办缓存；失败的工具调用按
  *   “工具名 + 错误哈希”累计连续次数（不保存原文）；完成的压缩记时间。
- * - 开始跟踪、订阅恢复（`subscription_restored`）和时间线替换（`replacement`）时，从尾部向前补读，最多 3 页，
+ * - 开始跟踪、订阅恢复、时间线替换和回退时，从尾部向前补读，最多 3 页，
  *   找到最近的待办就停。
  * - 一轮结束（`agent.turn.after`）时读尾部 1 页，取最后一条回复的第一段，最多 200 字。
  * - 订阅数有上限，超出时只跟踪正在运行和最近活动的会话；其余会话仍有基础事实，只是没有待办和时间线活动。
@@ -57,6 +57,7 @@ export type TimelineEvent =
   | { kind: 'stream'; event: { type: string; item?: TimelineItemLike; turnId?: string }; timestamp: string }
   | { kind: 'restored' }
   | { kind: 'replacement' }
+  | { kind: 'rewind' }
   | { kind: 'error'; error: string };
 
 export interface TimelinePage {
@@ -432,10 +433,10 @@ export class SessionFactsCollector {
   /** 一轮结束：读尾部 1 页，记下最后一条回复的第一段。 */
   async onTurnEnded(agentId: string, turnId: string | null): Promise<void> {
     if (this.stopped || !this.tracked.has(agentId)) return;
+    const cache = this.cacheOf(agentId);
     const task = (async () => {
       const page = await this.port.fetchTimeline(agentId, { direction: 'tail', limit: LAST_REPLY_PAGE_SIZE });
-      if (this.stopped) return;
-      const cache = this.cacheOf(agentId);
+      if (this.stopped || this.cache.get(agentId) !== cache) return;
       for (let index = page.entries.length - 1; index >= 0; index -= 1) {
         const entry = page.entries[index]!;
         if (entry.item.type !== 'assistant_message' || typeof entry.item.text !== 'string') continue;
@@ -527,6 +528,12 @@ export class SessionFactsCollector {
     if (this.stopped || this.tracked.get(agentId) !== entry) return;
     if (event.kind === 'error') { entry.dead = true; this.onFailure(agentId, 'subscribe', '时间线订阅出错', event.error); return; }
     if (event.kind === 'restored' || event.kind === 'replacement') { void this.backfill(agentId, true); return; }
+    if (event.kind === 'rewind') {
+      this.cache.delete(agentId);
+      this.backfills.delete(agentId);
+      void this.backfill(agentId, true);
+      return;
+    }
     const cache = this.cacheOf(agentId);
     cache.lastEventAt = later(cache.lastEventAt, event.timestamp);
     if (event.event.type === 'turn_started') { cache.failureStreak = null; return; }
@@ -540,6 +547,7 @@ export class SessionFactsCollector {
     if (!force && this.cache.get(agentId)?.backfilled) return Promise.resolve();
     const running = this.backfills.get(agentId);
     if (running) return running;
+    const cache = this.cacheOf(agentId);
     const task = (async () => {
       let cursor: unknown = undefined;
       let foundTodo = false;
@@ -547,9 +555,8 @@ export class SessionFactsCollector {
       let newest: string | null = null;
       for (let page = 0; page < BACKFILL_PAGES && !foundTodo; page += 1) {
         const result = await this.port.fetchTimeline(agentId, page === 0 ? { direction: 'tail', limit: BACKFILL_PAGE_SIZE } : { direction: 'before', cursor, limit: BACKFILL_PAGE_SIZE });
-        if (this.stopped) return;
+        if (this.stopped || this.cache.get(agentId) !== cache) return;
         newest ??= result.entries.at(-1)?.timestamp ?? null;
-        const cache = this.cacheOf(agentId);
         for (let index = result.entries.length - 1; index >= 0; index -= 1) {
           const entry = result.entries[index]!;
           if (entry.item.type === 'compaction' && entry.item.status === 'completed') compactions.push(entry.timestamp);
@@ -562,12 +569,13 @@ export class SessionFactsCollector {
         if (!result.hasOlder || result.startCursor === null) break;
         cursor = result.startCursor;
       }
-      const cache = this.cacheOf(agentId);
       cache.lastEventAt = later(cache.lastEventAt, newest);
       cache.compactions = mergeTimes(cache.compactions, compactions);
-    })().catch(error => this.onFailure(agentId, 'backfill', '补读时间线失败', error)).finally(() => {
-      this.backfills.delete(agentId);
-      if (!this.stopped) this.cacheOf(agentId).backfilled = true;
+    })().catch(error => {
+      if (this.cache.get(agentId) === cache) this.onFailure(agentId, 'backfill', '补读时间线失败', error);
+    }).finally(() => {
+      if (this.backfills.get(agentId) === task) this.backfills.delete(agentId);
+      if (!this.stopped && this.cache.get(agentId) === cache) cache.backfilled = true;
     });
     this.backfills.set(agentId, task);
     void this.track(task);

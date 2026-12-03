@@ -4,10 +4,10 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { UsageAccount, UsageReport, UsageScope } from "@getpaseo/plugin/server/usage";
-import type { UsageInput } from "../../vendor/paseo-0.15.0/claude-usage-source/shared/input.ts";
+import type { UsageInput } from "../../vendor/paseo-0.19.0/claude-usage-source/shared/input.ts";
 import { isLocalUsageInput, type CombinedUsageInput } from "../../../shared/continuity-input.ts";
 import { UsageContinuity, digest, readIdentity, type CredentialState } from "./continuity.ts";
-import { discover, fetchUsage, resolveClaudeCredentials, claudeKeychainAccount } from "../../vendor/paseo-0.15.0/claude-usage-source/server/usage.ts";
+import { discover, fetchUsage, resolveClaudeCredentials, claudeKeychainAccount } from "../../vendor/paseo-0.19.0/claude-usage-source/server/usage.ts";
 import { paseoHome } from "./providers.ts";
 import { QuotaRequests, quotaRequestMessage } from "./quota-requests.ts";
 import { hasAuthOverride, initializeLogin, RenewalService, type RenewalTarget } from "./renewal.ts";
@@ -74,8 +74,9 @@ export class ContinuousUsage {
   private inputs(env: NodeJS.ProcessEnv): UsageInput[] {
     const home = env.HOME || homedir();
     const dir = env.CLAUDE_CONFIG_DIR;
+    const keychainDir = env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? dir;
     return [
-      { route: { store: "keychain", service: `Claude Code-credentials${dir ? `-${digest(dir.normalize("NFC")).slice(0, 8)}` : ""}`, account: claudeKeychainAccount(env.USER) } },
+      { route: { store: "keychain", service: `Claude Code-credentials${keychainDir ? `-${digest(keychainDir.normalize("NFC")).slice(0, 8)}` : ""}`, account: claudeKeychainAccount(env.USER) } },
       { route: { store: "claude", path: join(dir || join(home, ".claude"), ".credentials.json") } },
     ];
   }
@@ -173,7 +174,11 @@ export class ContinuousUsage {
       const account = this.crossUser.knownAccount(input.route.configDir);
       return this.withAccountDetails(report, { CLAUDE_CONFIG_DIR: input.route.configDir }, account?.key === input.accountKey ? account.label : undefined);
     }
-    if (input.route.store !== "claude" && input.route.store !== "keychain") return fetchUsage(input, boundedFetch);
+    if (input.route.store !== "claude" && input.route.store !== "keychain") {
+      // 路径哈希用于标识本地登录。上游的 accountKey 只接受已发现的 Claude 账号标识。
+      const vendorInput = input.accountKey === digest(JSON.stringify(input.route)) ? { route: input.route } : input;
+      return fetchUsage(vendorInput, boundedFetch);
+    }
     const env = this.routes.get(JSON.stringify(input.route));
     if (!env) return { status: "error", error: "正在重新确认账号，请稍后刷新额度" };
     const before = await this.read(input, env);
@@ -196,7 +201,7 @@ export class ContinuousUsage {
         // 资料接口的临时故障不能靠再查额度确认身份，也不能误报为凭据变化。
         const problem = requestProblem();
         if (problem) return this.history.restoreMessage(input.accountKey, problem);
-        const probe = await fetchUsage(input, this.requests.forAccount(identity, fallback), {
+        const probe = await fetchUsage({ route: input.route }, this.requests.forAccount(identity, fallback), {
           env, readKeychainCredentials: async () => before.record ? { claudeAiOauth: { ...before.record.oauth, expiresAt: before.record.expires } } : null,
         }).catch(() => null);
         if (probe?.status === "unavailable") return this.history.restoreMessage(input.accountKey, probe);
@@ -210,6 +215,10 @@ export class ContinuousUsage {
       report = await fetchUsage(input, this.requests.forAccount(identity, fallback), {
         env, readKeychainCredentials: async () => before.record ? { claudeAiOauth: { ...before.record.oauth, expiresAt: before.record.expires } } : null,
       });
+      if (report.status === "error" && report.retryAt) {
+        const problem = this.requests.problem(identity, fallback);
+        if (problem) report = { ...report, error: quotaRequestMessage(problem) };
+      }
     } catch (error) {
       const limited = error instanceof Error && error.message.startsWith("Rate limited by Claude.");
       report = requestProblem() ?? { status: "error", error: limited ? "额度接口暂时限流，将按服务要求等待后自动重试" : "额度查询暂时失败，后台会自动重试" };

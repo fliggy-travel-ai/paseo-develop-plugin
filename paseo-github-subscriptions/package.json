@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./tests/resolve-js-to-ts.mjs --experimental-strip-types --test --test-timeout=60000 tests/*.test.ts tests/*.test.mjs",
+    "test": "node --import ./tests/resolve-js-to-ts.mjs --experimental-transform-types --test --test-timeout=60000 tests/*.test.ts tests/*.test.mjs",
     "check": "npm run typecheck && npm run boundaries && npm test && npm run scan",
     "boundaries": "node --experimental-strip-types scripts/check-plugin-boundaries.ts",
     "check:paseo": "node scripts/check-paseo-load.mjs",
@@ -27,9 +27,9 @@
     "scan": "node --experimental-strip-types scripts/scan-secrets.ts"
   },
   "dependencies": {
-    "@getpaseo/client": "0.18.2",
-    "@getpaseo/plugin": "0.18.2",
-    "@getpaseo/protocol": "0.18.2",
+    "@getpaseo/client": "0.19.0",
+    "@getpaseo/plugin": "0.19.0",
+    "@getpaseo/protocol": "0.19.0",
     "node-edge-tts": "1.2.12",
     "zod": "4.4.3"
   },

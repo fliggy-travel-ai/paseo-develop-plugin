@@ -53,6 +53,7 @@ export function toTimelineEvent(event: { event: { type: string; [key: string]: u
   const type = event.event.type;
   if (type === 'subscription_restored') return { kind: 'restored' };
   if (type === 'replacement') return { kind: 'replacement' };
+  if (type === 'rewind') return { kind: 'rewind' };
   if (type === 'error') return { kind: 'error', error: String(event.event.error ?? '') };
   return {
     kind: 'stream',

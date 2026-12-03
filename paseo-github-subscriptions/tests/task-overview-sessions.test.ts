@@ -180,6 +180,27 @@ test('订阅恢复和时间线替换时重新补读', async () => {
   await collector.stop();
 });
 
+test('时间线回退后重新读取待办，并丢弃被移除的回复与压缩记录', async () => {
+  const { port, collector } = await started([agent('a')]);
+  port.stream('a', 10, todoItem([{ text: '被移除的待办', status: 'in_progress' }]));
+  port.stream('a', 11, { type: 'compaction', status: 'completed' });
+  port.pages.set('a', [{ entries: [
+    { item: { type: 'assistant_message', text: '被移除的回复' }, timestamp: at(12) },
+  ], startCursor: null, hasOlder: false }]);
+  await collector.onTurnEnded('a', null);
+  assert.ok((await one(collector, 'a')).lastReply);
+
+  port.pages.set('a', [{ entries: [
+    { item: todoItem([{ text: '仍存在的待办', status: 'pending' }]), timestamp: at(2) },
+  ], startCursor: null, hasOlder: false }]);
+  port.emit('a', toTimelineEvent({ event: { type: 'rewind', seq: 42, retireFromSeq: 10 } }));
+  const facts = await one(collector, 'a');
+  assert.deepEqual(facts.todo?.items.map(item => item.text), ['仍存在的待办']);
+  assert.equal(facts.lastReply, null);
+  assert.deepEqual(facts.compactions, []);
+  await collector.stop();
+});
+
 test('一轮结束：读尾部 1 页，取本轮最后回复的第一段，最多 200 字', async () => {
   const long = `${'很长的说明'.repeat(60)}\n\n第二段不要`;
   const { port, collector } = await started([agent('a')], 60, p => p.pages.set('a', [{ entries: [

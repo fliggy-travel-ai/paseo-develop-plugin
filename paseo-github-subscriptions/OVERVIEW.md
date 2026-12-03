@@ -96,7 +96,7 @@ Claude 会话额度用尽后，输入框上方出现额度标签，例如“额�
 
 ### 复制自 Paseo 自带插件的文件
 
-`server/vendor/paseo-0.15.0/claude-usage-source/` 原样复制 Paseo 0.15.0 自带插件 `claude-usage-source` 的 `server/usage.ts`、`server/stores.ts`、`shared/input.ts` 和 `icon.svg`，保持相对路径，没有修改。Paseo 更新后运行 `npm run vendor:check` 比较，有变化时重新复制。自有逻辑放在 `server/modules/usage-claude-accounts/`。
+`server/vendor/paseo-0.19.0/claude-usage-source/` 原样复制 Paseo 0.19.0 自带插件 `claude-usage-source` 的 `server/usage.ts`、`server/stores.ts`、`server/rate-limit.ts`、`shared/input.ts` 和 `icon.svg`，保持相对路径，没有修改。Paseo 更新后运行 `npm run vendor:check` 比较，有变化时重新复制。自有逻辑放在 `server/modules/usage-claude-accounts/`。
 
 ### 迁入的旧插件
 
@@ -110,7 +110,7 @@ Claude 会话额度用尽后，输入框上方出现额度标签，例如“额�
 
 `providers.antigravity` 模块在 Provider 实例（或兼容模式主实例）中按 `machine.json` 的 `antigravity.accounts` 列表注册 Antigravity Provider。模块默认关闭，保持原有 `antigravity-cy517`、`antigravity-beibeimao` 等 Provider ID 不变，已有会话可直接恢复；显示名称与启动命令从配置读取，源码不含邮箱或机器路径。
 
-- 复制文件来源与版本：`server/modules/providers-antigravity/acp/{provider,tool-calls}.ts` 复制自 Paseo 0.18.2 内置 `antigravity-provider`（应用包 `builtin-plugins/antigravity-provider/`）的 ACP 实现，含 `runAcpProvider`、transformer、tool-calls 映射、acpOptions（`perModelThinkingOptions: true` 按每个模型分别读取真实思考等级、`deferTurnOnRunningTools`：`IsDaemon === true` 的工具与带 `CronExpression` 的 `schedule` 周期任务不保持本轮，其余后台命令运行时本轮不提前结束；`autoAcceptMode`、`waitForInitialCommands`、`loadReplayQuietPeriodMs`；等待后台工具时可 steer 插入新消息）以及基于 `agy --version`（`>=1.5.1`）与 SSH 环境变量的可用性诊断。与源文件的差别只有：导入路径加 `.ts` 后缀、transformer 导出为 `antigravityTransformer` 供测试、`createAntigravityProvider` 改为 `createAntigravityAcpProvider` 并按账号参数化 id/label/description/command/icon；文件头注明来源，同步时以源文件为准重抄。配置驱动的工厂与 RPC 位于单独文件 `provider.ts` 和 `index.ts`。
+- 复制文件来源与版本：`server/modules/providers-antigravity/acp/{provider,tool-calls}.ts` 复制自 Paseo 0.19.0 内置 `antigravity-provider`（应用包 `builtin-plugins/antigravity-provider/`）的 ACP 实现，含 `runAcpProvider`、transformer、tool-calls 映射、acpOptions（`perModelThinkingOptions: true` 按每个模型分别读取真实思考等级、`deferTurnOnRunningTools`：`IsDaemon === true` 的工具与带 `CronExpression` 的 `schedule` 周期任务不保持本轮，其余后台命令运行时本轮不提前结束；`autoAcceptMode`、`waitForInitialCommands`、`loadReplayQuietPeriodMs`；等待后台工具时可 steer 插入新消息），过滤子会话转发的工具行并识别执行器失败，以及基于 `agy --version`（`>=1.5.1`）与 SSH 环境变量的可用性诊断。与源文件的差别只有：导入路径加 `.ts` 后缀、transformer 导出为 `antigravityTransformer` 供测试、`createAntigravityProvider` 改为 `createAntigravityAcpProvider` 并按账号参数化 id/label/description/command/icon；文件头注明来源，同步时以源文件为准重抄。配置驱动的工厂与 RPC 位于单独文件 `provider.ts` 和 `index.ts`。
 - 命令与迁移：默认命令为 `agy-paseo acp --disable-telemetry`（包装脚本负责代理、钥匙串绕过和隔离用户，见提交 7aadd56；acp 参数与内置版一致）。Paseo 配置里的 `command` 以 replace 模式覆盖注册默认值，所以模块注册时发现旧 stream-json 形式（没有 `acp` 子命令）会自动补上 `acp --disable-telemetry` 写回 `config.json`（只写 `command` 键；备份、原子写入、读回核对，与 account.add 相同），随后通过共享守护进程连接调用 `reloadDaemonConfig` 让守护进程热重载 `agents.providers`（守护进程不监听文件变化，不重载的话内存里仍是旧命令）。包装脚本对未知参数透传给 `agy`，代理与钥匙串绕过等环境保持不变。迁移结果只写插件日志，不进页面错误提示。
 - 读取和写入的本机文件与环境变量（不复制凭据）：
   - `PASEO_GHSUB_MACHINE_CONFIG` 或 `~/.paseo/github-subscriptions/machine.json`：读取 `modules["providers.antigravity"]` 与 `antigravity.accounts`。
@@ -129,7 +129,7 @@ Claude 会话额度用尽后，输入框上方出现额度标签，例如“额�
 - **`hideBuiltin` 目前只保存配置，还没有生效**：过滤内置额度来源的显示需要在客户端实现，尚未做；快照的 `hideBuiltinApplied` 为 `false`。
 - 各额度来源读取的本机文件与环境变量（不复制凭据）。插件不再实现 Cursor、Grok 额度，这两张卡用官方内置来源。Codex 令牌过期时只提示，插件不刷新、不写回（刷新会让 Codex CLI 登出）：
   - 公共配置与代理：读取环境变量 `PASEO_HOME`（默认 `~/.paseo`）、`~/.paseo/config.json` 的 `plugins` 与 `agents.providers`；网络请求读取 Provider `env.HTTPS_PROXY` / `env.HTTP_PROXY`、进程环境变量 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`，以及 macOS 系统代理（`scutil --proxy`，先读 HTTPS 再读 HTTP，遵守例外列表；调用带 2 秒超时，结果缓存 60 秒）。账号显式配置的代理连接失败时报错，不改直连；带刷新令牌的请求即使走系统代理，失败也不直连。
-  - `antigravity-multi`（Antigravity 多账号额度）：保留独立来源 ID，避免与 Paseo 内置来源重名导致插件加载失败；`machine.json` 里的旧写法 `antigravity` 按新 ID 处理。覆盖全部已启用的 Antigravity Provider（含默认 `antigravity` 及各隔离账号），按 Provider 配置的 `env.HOME`（默认系统主目录 `~`）检查 `<HOME>/.gemini/antigravity-cli` 目录并调用该账号配置的 `agy` / `agy-paseo` 命令执行 `-p /usage --output-format json`（默认账号走登录钥匙串，隔离账号自动保障 `SSH_CONNECTION` 避开钥匙串；未显式配置代理时复用 macOS 系统代理）。
+  - `antigravity-multi`（Antigravity 多账号额度）：保留独立来源 ID，避免与 Paseo 内置来源重名导致插件加载失败；`machine.json` 里的旧写法 `antigravity` 按新 ID 处理。覆盖已启用的 Antigravity Provider，包括默认 `antigravity` 及各隔离账号。Paseo 0.19.0 的内置额度源只在显式刷新时查询默认账号。额度工具和新建会话检查优先使用已启用的多账号来源匹配该账号。多账号来源按 Provider 配置的 `env.HOME`（默认系统主目录 `~`）检查 `<HOME>/.gemini/antigravity-cli` 目录并调用该账号配置的 `agy` / `agy-paseo` 命令执行 `-p /usage --output-format json`（默认账号走登录钥匙串，隔离账号自动保障 `SSH_CONNECTION` 避开钥匙串；未显式配置代理时复用 macOS 系统代理）。
   - `codex-multi`（Codex 多账号额度）：读取会话或 Provider `env.CODEX_HOME`（默认 `~/.codex`）下的 `<CODEX_HOME>/auth.json`。
   - `glm`（GLM Coding Plan 额度）：读取会话或 Provider `env.XDG_CONFIG_HOME`、进程环境变量 `XDG_CONFIG_HOME`（默认 `~/.config`）下的 `<XDG_CONFIG_HOME>/glm-acp-agent/credentials.json` 中的 `z_ai_api_key`。
   - `qoder`（Qoder 额度）：调用 Provider `command[0]` 或 `~/.local/bin/qodercli`（以 `--sdk` 协议运行，传入 Provider `env.HOME` 或系统主目录）。

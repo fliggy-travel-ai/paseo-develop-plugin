@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, statSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UsageContinuity, digest, routeKey, readIdentity, HISTORY_MS } from "../server/modules/usage-claude-accounts/continuity.ts";
-import type { UsageInput } from "../server/vendor/paseo-0.15.0/claude-usage-source/shared/input.ts";
+import type { UsageInput } from "../server/vendor/paseo-0.19.0/claude-usage-source/shared/input.ts";
 
 const input: UsageInput = { route: { store: "claude", path: "/test/.credentials.json" } };
 const original = { key: "account.org", label: "test@example.invalid", harness: "Claude", input };

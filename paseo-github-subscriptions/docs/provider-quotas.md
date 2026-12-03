@@ -25,6 +25,7 @@
 - `providers.quotaTool` 默认开启。各主机主实例都要开启才能汇总各自的数据。
 - 在 `machine.json` 的 `modules` 中开启 `usage.providerQuotas`，按 `providerQuotas.sources` 选择其他 Provider 额度来源。重载后核对「设置 → 用量」、侧栏摘要和查询结果。
 - Claude 的五小时与周窗口由 `usage.claudeAccounts` 的 `claude-accounts` 来源提供。
+- Paseo 0.19.0 的内置 Antigravity 来源只在显式刷新时查询。来源尚未取得报告时，工具显示额度未知。已配置多账号来源时，工具优先使用对应 Provider 的报告。
 - Token Hub 的 OpenCode 复用本机 `opencode-token-switch` 来源，与千问办公等应用共享积分池。没有有效登录时显示未知。
 - CLI 指向本机回环 magpie 代理时，工具读 `GET /v1/magpie/quotas`，在窗口与余额列标「代理上游」。代理无响应时在备注报错并标 `blocked`。
 

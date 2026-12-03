@@ -438,8 +438,11 @@ test("EscalationRuntime：独立网页提问 enqueueExternal 与 closeExternal �
       assert.equal(snapBefore.pendingEvents[0]!.agentId, "");
       assert.equal(extPayload.correlationKey, "browser:browser:q-ext-1:fp-ext-1");
       runtime.closeExternal("browser:q-ext-1");
-      await new Promise((r) => setTimeout(r, 30));
-      const snapAfter = await runtime.snapshot();
+      let snapAfter = await runtime.snapshot();
+      for (let i = 0; i < 60 && snapAfter.pendingEvents.length > 0; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        snapAfter = await runtime.snapshot();
+      }
       assert.equal(snapAfter.pendingEvents.length, 0, "closeExternal 应结束对应的升级待办记录");
       assert.equal(snapAfter.recentClosures?.[0]?.reason, "提问已回答或已取消");
 

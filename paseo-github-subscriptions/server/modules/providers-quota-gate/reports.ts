@@ -88,7 +88,7 @@ export function quotaFromReports(
   model?: string,
 ): AccountQuota | undefined {
   const best = matchUsageReport(reports, provider, kind, claudeKey);
-  if (!best) return;
+  if (!best || best.report.status === 'not_fetched') return;
   const report = best.report;
   if (report.status === 'error') return { error: '账号额度查询报错（account.error）' };
   if (report.status === 'unavailable') {

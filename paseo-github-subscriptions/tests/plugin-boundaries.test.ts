@@ -68,7 +68,7 @@ test('Paseo 把 server 包当作 eval 出的 CommonJS 函数执行：打包的�
 });
 
 test('shared 里的 Claude 用量输入结构与 server/vendor 的 Paseo 副本逐字一致', () => {
-  const vendored = readFileSync(join(root, 'server/vendor/paseo-0.15.0/claude-usage-source/shared/input.ts'), 'utf8');
+  const vendored = readFileSync(join(root, 'server/vendor/paseo-0.19.0/claude-usage-source/shared/input.ts'), 'utf8');
   const shared = readFileSync(join(root, 'shared/claude-usage-input.ts'), 'utf8');
   assert.ok(shared.endsWith(vendored), 'shared/claude-usage-input.ts 必须以 vendor 副本的全文结尾');
 });
