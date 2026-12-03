@@ -1,3 +1,4 @@
+import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { MigrationWorker } from './worker.ts';
@@ -9,53 +10,39 @@ import { createAuditWriter } from '../../notify/audit.ts';
 import { migrate, triggerReason } from './migrate.ts';
 import { daemonMigrationPort } from './daemon-migration.ts';
 import { createNotifier } from '../dispatch-finalize/notifier.ts';
-import { signature, shouldPublish, publicationKey, type PublicationState } from './publisher.ts';
-import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
+import { signature, shouldPublish, publicationKey, publicationAccount, type PublicationState } from './publisher.ts';
 import { capacitySnapshot, capacityClearReview } from '../../../shared/capacity.ts';
-import { ContinuousUsage } from '../usage-claude-accounts/continuous-usage.ts';
-import { accountMap, providerEnvs } from '../usage-claude-accounts/account-map.ts';
 import { isMainInstance, type Module } from '../types.ts';
-import { calculate, targets, type Report } from './model.ts';
+import { snapshot } from './snapshot.ts';
+import type { Account } from './model.ts';
+import { CapacitySamples } from './samples.ts';
 import { CapacitySchema, CAPACITY_DEFAULT, type CapacityConfig } from './config.ts';
 
-export async function snapshot(client: DaemonClient, home: string, config: CapacityConfig, sourceId = 'claude-accounts', deps?: { mapping: Map<string, string>; providers: string[] }) {
-  const usage = new ContinuousUsage({ home, directory: join(home, 'github-subscriptions', 'quota'), renewal: false });
-  const [reports, mapping] = await Promise.all([client.listUsageReports(), deps ? Promise.resolve(deps.mapping) : accountMap(home, usage.discover)]);
-  const workspaces = new Set<string>(); let cursor: string | undefined;
-  do {
-    const page = await client.fetchWorkspaces({ includeBackground: true, page: { limit: 100, cursor } });
-    for (const w of page.entries) if (w.pinnedAt && !w.archivingAt) workspaces.add(w.id);
-    if (!page.pageInfo.hasMore) break;
-    if (!page.pageInfo.nextCursor || cursor === page.pageInfo.nextCursor) throw Error('工作区列表不完整');
-    cursor = page.pageInfo.nextCursor;
-  } while (true);
-  const agents: Array<{ id: string; status: string; provider: string; workspaceId?: string | null; archivedAt?: string | null }> = [];
-  cursor = undefined;
-  do {
-    const page: Awaited<ReturnType<DaemonClient['fetchAgents']>> = await client.fetchAgents({ includeBackground: true, filter: { includeArchived: false }, page: { limit: 100, cursor } });
-    agents.push(...page.entries.map(e => e.agent));
-    if (!page.pageInfo.hasMore) break;
-    if (!page.pageInfo.nextCursor || cursor === page.pageInfo.nextCursor) throw Error('会话列表不完整');
-    cursor = page.pageInfo.nextCursor;
-  } while (true);
-  const now = Date.now();
-  const accounts = (deps?.providers ?? [...providerEnvs(home).keys()]).map(provider => {
-    const key = mapping.get(provider);
-    const report = key ? reports.reports.filter(r => (r.sourceId === sourceId || r.sourceId === 'claude') && r.id === `${r.sourceId}:${key}`).sort((a, b) => Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt))[0] : undefined;
-    return calculate({ provider, report: report as Report | undefined, configuredTier: config.accounts[provider]?.tier, warmup: config.warmup.includes(provider), excluded: config.exclude.includes(provider), now, liveMaxAgeMinutes: config.liveMaxAgeMinutes, paceEnabled: config.pace,
-      agents: agents.filter(a => !a.archivedAt && a.status !== 'closed' && !!a.workspaceId && workspaces.has(a.workspaceId) && a.provider.split('/')[0] === provider) });
-  });
-  const eligible = targets(accounts, '');
-  const recommendedProvider: string | null = eligible.length ? eligible[0]!.provider : null;
-  return { generatedAt: new Date(now).toISOString(), totalCanAdd: accounts.reduce((n, a) => n + a.canAdd, 0), recommendedProvider, accounts, excluded: accounts.filter(a => a.reason).map(a => ({ provider: a.provider, reason: a.reason! })) };
+export { snapshot } from './snapshot.ts';
+
+interface Snapshot {
+  generatedAt: string;
+  totalCanAdd: number;
+  recommendedProvider: string | null;
+  excluded: Array<{ provider: string; reason: string }>;
+  accounts: Account[];
 }
-export function createCapacityModule(deps: { readSnapshot?: () => Promise<Awaited<ReturnType<typeof snapshot>>>; notifier?: typeof createNotifier; migrationPort?: typeof daemonMigrationPort } = {}): Module<CapacityConfig> {
+
+export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapshot>; notifier?: typeof createNotifier; migrationPort?: typeof daemonMigrationPort } = {}): Module<CapacityConfig> {
  return {
   id: 'capacity.mainSessions', label: '主会话容量', defaultEnabled: false, appliesTo: isMainInstance,
   config: { section: 'capacity', spec: { schema: CapacitySchema, fallback: CAPACITY_DEFAULT } },
   register(context) {
     const directory = join(context.stateDirectory, 'capacity');
     const statePath = join(directory, 'publication.json');
+    const samples = new CapacitySamples(join(directory, 'samples'));
+    const warned = new Map<string, string>();
+    const warn = (message: string) => {
+      const day = new Date().toISOString().slice(0, 10);
+      if (warned.get(message) === day) return;
+      warned.set(message, day);
+      console.warn('[开发自动化·容量]', message);
+    };
     let stopped = false;
     const abort = new AbortController();
     const migrationPath = join(directory, 'migration-cooldown.json');
@@ -72,12 +59,15 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Awaite
     let cooldownLoaded = false;
     const clearing = new Set<string>();
     context.alert(() => notifier?.alert?.() ?? null);
-    const readSnapshot = async () => {
+    const readSnapshot = async (record = false) => {
       if (deps.readSnapshot) return deps.readSnapshot();
       const config = context.machine.section<{ sourceId: string }>('claudeAccounts');
-      return snapshot((await context.services.daemon.ready()).client, context.services.home, context.config, config.ok ? config.value.sourceId : 'claude-accounts');
+      const { client } = await context.services.daemon.ready();
+      const hosts = context.config.algorithm === 'legacy' ? undefined : await context.services.main?.readyHosts().catch(() => undefined);
+      return snapshot(client, context.services.home, context.config, config.ok ? config.value.sourceId : 'claude-accounts',
+        { hosts, hostsExpected: !!context.services.main, samples, record: record && !stopped, warn });
     };
-    context.server.handle(capacitySnapshot, readSnapshot);
+    context.server.handle(capacitySnapshot, () => readSnapshot());
     context.server.handle(capacityClearReview, async ({ agentId }) => {
       await start;
       if (!recoveryReady) throw Error('迁移恢复尚未完成');
@@ -136,40 +126,49 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Awaite
           const mode = context.config.migration.mode;
           if (mode === 'off') return;
           const data = await readSnapshot();
-          for (const account of data.accounts) {
-            if (!triggerReason(account, Date.now())) continue;
-            for (const id of account.load.agentIds) {
-              if (stopped || cooldown[id] || journal.get(id)) continue;
-              const agent = await port.read(id);
-              if (!agent || agent.labels.role !== 'main' || !(agent.labels.need || agent.labels.issue)) continue;
-              if (agent.archivedAt || agent.status === 'closed' || agent.labels['dsh.migration-successor']) continue;
-              if (agent.labels['dsh.migration-state'] === 'needs_review') {
-                await journal.review(id, 'needs_review');
-                await port.notify('lb_exception', { oldAgentId: id, reason: 'needs_review' });
-                continue;
-              }
-              const lease = agent.labels['dsh.migration-lease'];
-              if (lease && !lease.startsWith('released:')) {
-                await journal.review(id, 'interrupted');
-                if (context.config.migration.mode === 'live') await port.update(id, { 'dsh.migration-state': 'needs_review' });
-                await port.notify('lb_exception', { oldAgentId: id, reason: 'interrupted' });
-                continue;
-              }
-              cooldown[id] = Date.now(); await saveCooldown();
-              const result = await migrate(port, agent, data.accounts, mode);
-              if (result === 'migrated') capacityChanged();
-              if (result === 'lock_unverified') recoveryReady = false;
-              return;
+          const accounts: Account[] = data.accounts;
+          const candidates = accounts.filter(account => triggerReason(account, Date.now()))
+            .flatMap(account => account.load.agentIds.map(id => ({
+              id,
+              stage: account.allocationAlgorithm === 'stage' ? account.stage?.sessions.find(session =>
+                session.id === id && session.provider === account.provider && session.role === 'main')?.stage : undefined,
+            })));
+          const stagePriority = { heavy: 0, medium: 1, light: 2 };
+          candidates.sort((a, b) => (stagePriority[a.stage ?? 'medium']) - (stagePriority[b.stage ?? 'medium']));
+          for (const { id } of candidates) {
+            if (stopped || cooldown[id] || journal.get(id)) continue;
+            const agent = await port.read(id);
+            if (!agent || agent.labels.role !== 'main' || !(agent.labels.need || agent.labels.issue)) continue;
+            if (agent.archivedAt || agent.status === 'closed' || agent.labels['dsh.migration-successor']) continue;
+            if (agent.labels['dsh.migration-state'] === 'needs_review') {
+              await journal.review(id, 'needs_review');
+              await port.notify('lb_exception', { oldAgentId: id, reason: 'needs_review' });
+              continue;
             }
+            const lease = agent.labels['dsh.migration-lease'];
+            if (lease && !lease.startsWith('released:')) {
+              await journal.review(id, 'interrupted');
+              if (context.config.migration.mode === 'live') await port.update(id, { 'dsh.migration-state': 'needs_review' });
+              await port.notify('lb_exception', { oldAgentId: id, reason: 'interrupted' });
+              continue;
+            }
+            cooldown[id] = Date.now(); await saveCooldown();
+            const result = await migrate(port, agent, data.accounts, mode);
+            if (result === 'migrated') capacityChanged();
+            if (result === 'lock_unverified') recoveryReady = false;
+            return;
           }
       });
       const publish = () => {
         if (stopped) return;
         if (current) { pending = true; return; }
         current = (async () => {
-          const data = await readSnapshot(); const now = Date.now(); const next = signature(data.accounts);
+          const data = await readSnapshot(true); const now = Date.now(); const next = signature(data.accounts, data.recommendedProvider);
           if (shouldPublish(state, next, now)) {
-            await notifier!.send('capacity', data, publicationKey(next));
+            await notifier!.send('capacity', {
+              generatedAt: data.generatedAt, totalCanAdd: data.totalCanAdd, recommendedProvider: data.recommendedProvider,
+              excluded: data.excluded, accounts: data.accounts.map(publicationAccount),
+            }, publicationKey(next));
             state = { signature: next, sentAt: now };
             await mkdir(directory, { recursive: true, mode: 0o700 });
             await writeFile(`${statePath}.tmp`, JSON.stringify(state), { mode: 0o600 });

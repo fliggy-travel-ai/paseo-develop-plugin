@@ -134,6 +134,13 @@ export class ContinuousUsage {
       seen.add(key); return [{ id, env }];
     });
   }
+  /** 容量读已发现的跨系统用户账号，不主动启动远端额度查询。 */
+  discoverForCapacity = async (scope: UsageScope): Promise<UsageAccount[]> => {
+    const dir = scope.kind === 'session' ? scope.env.CLAUDE_CONFIG_DIR : undefined;
+    if (!dir || !this.crossUser.handles(dir)) return this.discover(scope);
+    const account = this.crossUser.knownAccount(dir);
+    return account ? [{ ...account, harness: 'Claude', input: { route: { store: 'cross-user', configDir: dir }, accountKey: account.key } }] : [];
+  };
   /** Used by both global quota discovery and provider-name discovery. */
   discover = async (scope: UsageScope): Promise<UsageAccount[]> => {
     const env = scope.kind === "session" ? scope.env : process.env;

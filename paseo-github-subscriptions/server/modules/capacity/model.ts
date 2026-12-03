@@ -1,3 +1,5 @@
+import type { CapacityStage } from '../../../shared/capacity.ts';
+import type { StageCapacity } from './stage-model.ts';
 export type Tier = 'max' | 'pro';
 export interface Window { id?: string; remainingPct?: number | null; usedPct?: number | null; resetsAt?: string | null }
 export interface Report { id?: string; sourceId?: string; fetchedAt?: string; report?: { status?: string; planLabel?: string | null; windows?: Window[]; details?: Array<{ id?: string; value?: unknown }> }; lastSuccessful?: { fetchedAt?: string; report?: { status?: string; planLabel?: string | null; windows?: Window[] } } | null }
@@ -46,8 +48,34 @@ export function calculate(input: Input) {
   const reason = input.excluded ? '已排除：不能用于主会话' : !live ? '额度非实时' : tierResult.reason ?? (!fiveHour || !weekly ? '额度窗口缺失' : null);
   return { provider: input.provider, tier, baseCap, warmup: !!input.warmup, fiveHour, weekly, live, fetchedAt: report?.fetchedAt ?? null, load, pace: Number.isFinite(pace) ? pace : null, effectiveCap, canAdd: Math.max(0, effectiveCap - load.total), reason, active_sessions: report?.report?.details?.find(d => d.id === 'active_sessions')?.value ?? null };
 }
-export type Account = ReturnType<typeof calculate>;
-export function targets(accounts: Account[], source: string) {
+export type Account = ReturnType<typeof calculate> & {
+  stage?: StageCapacity;
+  allocationAlgorithm?: 'legacy' | 'stage';
+};
+export function stageTargets(accounts: Account[], source: string, phase: CapacityStage = 'heavy') {
+  const sourceKey = accounts.find(account => account.provider === source)?.stage?.accountKey;
+  return accounts.filter(account => account.provider !== source && account.stage
+    && account.stage.accountKey !== sourceKey && account.stage.canAddByStage[phase] > 0)
+    .sort((left, right) => {
+      const a = left.stage!.candidateGaps[phase];
+      const b = right.stage!.candidateGaps[phase];
+      return Number(a.weeklyDegraded) - Number(b.weeklyDegraded)
+        || (b.weekly ?? -Infinity) - (a.weekly ?? -Infinity)
+        || (b.fiveHour ?? -Infinity) - (a.fiveHour ?? -Infinity)
+        || left.stage!.accountKey.localeCompare(right.stage!.accountKey)
+        || left.provider.localeCompare(right.provider);
+    });
+}
+export function targets(accounts: Account[], source: string, phase: CapacityStage = 'heavy') {
+  if (accounts.some(account => account.allocationAlgorithm === 'stage')) {
+    const seen = new Set<string>();
+    return stageTargets(accounts, source, phase).filter(account => {
+      const key = account.stage!.accountKey;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
   return accounts.filter(a => a.provider !== source && a.live && a.tier && a.canAdd >= 1 && (a.fiveHour?.remainingPct ?? -1) >= 30 && (a.weekly?.remainingPct ?? -1) >= 20)
     .sort((a, b) => b.canAdd - a.canAdd || (b.weekly?.remainingPct ?? 0) - (a.weekly?.remainingPct ?? 0) || Number(b.tier === 'max') - Number(a.tier === 'max') || a.provider.localeCompare(b.provider));
 }

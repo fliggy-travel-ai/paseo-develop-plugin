@@ -1,3 +1,5 @@
+import { capacityPeerLoad } from '../../../shared/capacity.ts';
+import { collectLocalLoad } from '../capacity/session-load.ts';
 import { defineAgentTool } from '@getpaseo/plugin/server';
 import { z } from 'zod';
 import {
@@ -67,6 +69,18 @@ export const quotaToolModule: Module = {
     };
 
     server.handle(localProviderQuotas, async input => runLocal(input.refresh === true));
+    server.handle(capacityPeerLoad, async ({ keys }) => {
+      if (!keys.length) return { accounts: [], unresolved: false };
+      const { client } = await services.daemon.ready();
+      const hosts = await main.readyHosts();
+      const local = await collectLocalLoad(client, services.home, hosts.selfId());
+      const wanted = new Set(keys);
+      return {
+        accounts: local.accounts.filter(account => account.verified && wanted.has(account.key))
+          .map(({ key, sessions }) => ({ key, sessions })),
+        unresolved: local.accounts.some(account => !account.verified && account.sessions.length > 0),
+      };
+    });
     server.handle(fleetProviderQuotas, async input => runFleet(input));
 
     const tool = defineAgentTool({
