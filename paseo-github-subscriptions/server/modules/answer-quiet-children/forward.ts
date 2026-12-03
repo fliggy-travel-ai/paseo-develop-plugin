@@ -14,6 +14,8 @@ import { deliverToCurrentMain } from '../../notify/parent.ts';
 import { connectRegisteredHost } from '../../notify/peer.ts';
 import type { AgentInfo } from '../../notify/protocol.ts';
 import { questionRequest } from '../../notify/routing.ts';
+import { sessionMessage } from '../../notify/session-message.ts';
+import { buildAskedExtra } from '../answer-escalation/webhook.ts';
 import { loadState, saveState } from '../../notify/store.ts';
 import type { HandledRecords } from './handled.ts';
 import type { MainResolution } from './resolver.ts';
@@ -103,7 +105,15 @@ export class ForwardRuntime {
             const snapshot = ref.current();
             return snapshot ? !!(ref.pendingPermissions?.length || (snapshot as { pendingPermissions?: unknown[] }).pendingPermissions?.length) : null;
           },
-          send: async id => { await host.agents.ref(id).send(`【会话事件通知】\n${JSON.stringify(notice)}`, { activeTurnBehavior: 'steer', messageId: notice.id }); },
+          send: async id => {
+            const label = (agentId: string) => engine.state.agents?.[agentId]?.labels;
+            const text = sessionMessage(notice, {
+              heading: '会话事件通知', sourceServerId: this.localServerId,
+              needOf: agentId => label(agentId)?.need ?? label(agentId)?.issue ?? null,
+              questionExtra: member => buildAskedExtra(member, { agentLabels: label(member.agentId), parentLabels: label(id) }),
+            });
+            await host.agents.ref(id).send(text, { activeTurnBehavior: 'steer', messageId: notice.id });
+          },
         });
         if (result === 'orphan') {
           this.record(notice, null, 'target-missing', titleOf);

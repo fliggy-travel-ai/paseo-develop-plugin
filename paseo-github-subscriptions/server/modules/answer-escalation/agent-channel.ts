@@ -3,7 +3,7 @@ import type { SharedDaemon } from '../../core/daemon.ts';
 import type { Notice } from '../../notify/engine.ts';
 import { connectRegisteredHost } from '../../notify/peer.ts';
 import type { EscalationTarget } from './config.ts';
-import { buildAskedExtra } from './webhook.ts';
+import { sessionMessage } from '../../notify/session-message.ts';
 
 /**
  * 升级通知的“幕僚长会话”通道：在目标主机上找带工作区标签的工作区中、会话标签全部匹配的未归档会话，
@@ -27,6 +27,7 @@ export interface AgentChannelDeps {
   open(serverId: string | undefined): Promise<AgentChannelHost>;
   /** 来源会话的需求号（会话标签 need 或 issue）。 */
   needOf?(agentId: string): string | null;
+  sourceServerId?: string | null;
 }
 
 export interface AgentDelivery { agentId: string; serverId: string | null; title: string | null }
@@ -50,81 +51,8 @@ export function pickTarget(target: Pick<EscalationTarget, 'workspaceLabel' | 'ag
   return matches[0] ?? null;
 }
 
-const EVENT_NAMES: Record<string, string> = {
-  asked: '提问', error: '错误', new_project: '新项目', new_workspace: '新工作区', test: '测试',
-  main_finalized: '主会话收尾', main_migration_planned: '主会话换号计划', main_migrated: '主会话换号', lb_exception: '换号异常', capacity: '容量',
-};
-const clip = (text: string, max = 120) => { const flat = text.replace(/\s+/g, ' ').trim(); return flat.length > max ? `${flat.slice(0, max)}…` : flat; };
-
-function memberLine(notice: Notice, needOf?: (agentId: string) => string | null): string {
-  const parts = [EVENT_NAMES[notice.event] ?? notice.event];
-  // 收尾、容量、换号等自动化事件没有来源会话。
-  if (notice.agentId || notice.title) parts.push(`来源：${notice.title || '未命名会话'}`);
-  const need = notice.agentId ? needOf?.(notice.agentId) : null;
-  if (need) parts.push(`需求 #${need}`);
-  if (notice.machine) parts.push(`主机 ${notice.machine}`);
-  const reason = (notice.data as { reason?: unknown } | null)?.reason;
-  if (typeof reason === 'string' && reason) parts.push(`原因：${reason}`);
-  const text = notice.questionSummary?.text;
-  if (text) parts.push(clip(text));
-  return parts.join(' · ');
-}
-
-const ERROR_SUMMARY_MAX = 500;
-const KEPT_EXTRA = ['needId', 'serverId', 'workspaceTitle', 'requestId', 'answerVia', 'audience', 'presence'] as const;
-
-type Prompt = { question?: unknown; header?: unknown; answerKey?: unknown; multiSelect?: unknown; options?: Array<{ label?: unknown; description?: unknown; recommended?: unknown }> };
-/** 每道题只留一份问题、选项和（与问题不同时的）answerKey。 */
-function compactPrompt(prompt: Prompt): Record<string, unknown> {
-  return {
-    question: prompt.question,
-    ...(typeof prompt.header === 'string' && prompt.header ? { header: prompt.header } : {}),
-    ...(typeof prompt.answerKey === 'string' && prompt.answerKey !== prompt.question ? { answerKey: prompt.answerKey } : {}),
-    ...(prompt.multiSelect ? { multiSelect: true } : {}),
-    options: (prompt.options ?? []).map(option => ({
-      label: option.label,
-      ...(typeof option.description === 'string' && option.description ? { description: option.description } : {}),
-      ...(option.recommended ? { recommended: true } : {}),
-    })),
-  };
-}
-
-/** 出错事件的错误摘要：轮次失败的错误原文，或会话状态变化；截断到约 500 字。 */
-function errorSummary(data: unknown): string | null {
-  const d = (data && typeof data === 'object' ? data : {}) as { outcome?: { error?: { message?: unknown } }; previous?: unknown; status?: unknown };
-  const text = typeof d.outcome?.error?.message === 'string' ? d.outcome.error.message
-    : typeof d.status === 'string' ? `会话状态：${typeof d.previous === 'string' ? `${d.previous} → ` : ''}${d.status}` : null;
-  return text ? clip(text, ERROR_SUMMARY_MAX) : null;
-}
-
-/**
- * 幕僚长通道的精简负载（webhook 负载不变）。提问只留一份问题和选项；出错事件留错误摘要；
- * 收尾、换号、新项目等其他事件的数据本来就小，原样放在 detail 中。合并通知的成员同样精简。
- */
-export function compactPayload(notice: Notice): Record<string, unknown> {
-  const asked = notice.event === 'asked' ? buildAskedExtra(notice) : undefined;
-  const extra = { ...(asked ?? {}), ...(notice.extra ?? {}) } as Record<string, unknown>;
-  const out: Record<string, unknown> = { schemaVersion: 1, id: notice.id, event: notice.event, agentId: notice.agentId || null, at: notice.at };
-  for (const key of KEPT_EXTRA) if (extra[key] !== undefined && extra[key] !== null) out[key] = extra[key];
-  if (Array.isArray(extra.prompts) && extra.prompts.length) out.prompts = (extra.prompts as Prompt[]).map(compactPrompt);
-  out.correlationKey = typeof extra.correlationKey === 'string' ? extra.correlationKey : notice.key;
-  if (notice.event === 'error') { const error = errorSummary(notice.data); if (error) out.error = error; }
-  else if (notice.event !== 'asked' && notice.data && typeof notice.data === 'object') out.detail = notice.data;
-  if (notice.events?.length) out.events = notice.events.map(compactPayload);
-  return out;
-}
-
-/** 第一行中文摘要，之后是精简的结构化负载。 */
-export function agentMessage(notice: Notice, needOf?: (agentId: string) => string | null): string {
-  const members = notice.events?.length ? notice.events : [notice];
-  let summary: string;
-  if (members.length === 1) summary = `【升级通知】${memberLine(members[0]!, needOf)}`;
-  else {
-    const counts = new Map<string, number>();
-    for (const m of members) counts.set(EVENT_NAMES[m.event] ?? m.event, (counts.get(EVENT_NAMES[m.event] ?? m.event) ?? 0) + 1);
-    summary = `【升级通知】合并 ${members.length} 条（${[...counts].map(([name, n]) => `${name} ${n}`).join('、')}）\n${members.map(m => `- ${memberLine(m, needOf)}`).join('\n')}`;
-  }
-  return `${summary}\n\n结构化负载（JSON）：\n${JSON.stringify(compactPayload(notice))}`;
+export function agentMessage(notice: Notice, needOf?: (id: string) => string | null, sourceServerId?: string | null): string {
+  return sessionMessage(notice, { heading: '升级通知', needOf, sourceServerId });
 }
 
 /** 去掉幕僚长自己的事件；全部去掉时返回 null。 */
@@ -154,7 +82,7 @@ export function createAgentChannel(deps: AgentChannelDeps): (notice: Notice) => 
       // 只有本机的会话编号能和事件来源比较；目标在另一台主机时来源不可能是它。
       const outgoing = withoutSelf(notice, chief.id);
       if (!outgoing) throw Object.assign(Error('事件来自幕僚长会话自己，仅记录'), { suppressed: true });
-      try { await host.send(chief.id, agentMessage(outgoing, deps.needOf), notice.id); }
+      try { await host.send(chief.id, agentMessage(outgoing, deps.needOf, deps.sourceServerId), notice.id); }
       catch { throw new AgentChannelError('发给幕僚长会话失败，结果未知', 'send-failed', true); }
       return { agentId: chief.id, serverId: serverId ?? null, title: chief.title ?? null };
     } finally {
