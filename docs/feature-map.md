@@ -101,10 +101,10 @@
 
 ## `answer.escalation` · 升级通知
 
-- **功能**　将待答或错误通知发到选定的幕僚长会话或 webhook。会话通知用简明正文和必要字段。新项目默认提示，新工作区默认不提示。面板显示投递异常。
+- **功能**　将待答或错误通知发到选定的幕僚长会话或 webhook。会话通知用简明正文和必要字段。新项目默认提示，新工作区默认不提示。面板显示投递异常和多位总协调候选。会话通道选创建时间最新的候选，发送前再核对归档状态。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/answer-escalation/index.ts)。
 - **测试**　`escalation-agent-channel.test.ts`、`escalation-delivery-health.test.ts`、`escalation-webhook.test.ts`。
-- **真机**　用对应通道发送测试通知。核对实际接收者和投递审计。具备隔离测试通道时核对连续失败告警。
+- **真机**　用对应通道发送测试通知。核对实际接收者和投递审计。用一新一旧两个总协调验证新任实收及多候选告警，归档前任后核对告警消失。具备隔离测试通道时核对连续失败告警。
 - **配置**　默认关。区块 `escalation`。
 - **已知问题**　幕僚长通道的容量事件只写审计。结果未知时保留记录，由人工核对。
 
@@ -201,10 +201,10 @@
 
 ## `ops.finishLoop` · 完成通知空转
 
-- **功能**　检测本机同一对会话反复被对方的完成通知唤醒。每起事件向幕僚长发一行告警，确认会话通道无法投递时改用升级通知 Webhook。控制台显示结果。
+- **功能**　检测本机同一对会话反复被对方的完成通知唤醒。每起事件向幕僚长发一行告警，确认会话通道无法投递时改用升级通知 Webhook。Paseo 0.18.2 上有时间线证据的归档会话唤醒按每次归档告警一次。控制台显示结果。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/finish-loop/index.ts)、[判定与验证](../paseo-github-subscriptions/docs/finish-loop.md)。
 - **测试**　`finish-loop.test.ts`、`tests/daemon-finish-loop.ts baseline|candidate`。
-- **真机**　双机隔离守护进程运行同一对照脚本。检查队列撤回或检测状态、幕僚长实收及模块开关。
+- **真机**　双机隔离守护进程运行同一对照脚本。检查活动会话的队列撤回或检测状态、幕僚长实收及模块开关。归档用例用隔离守护进程核对原生通知和队列接口回执。
 - **配置**　主实例默认开。收件人使用 `escalation.target`，备用通道使用 `escalation.webhook`。在 `modules` 中设置 `"ops.finishLoop": false` 可关闭。
 - **范围**　0.18.2 检测并告警。0.19.0 可撤回严格匹配且仍在队列中的单条通知。跨主机的往返轮次需要两端可关联的证据，当前只检测同一主机上的会话对。
 

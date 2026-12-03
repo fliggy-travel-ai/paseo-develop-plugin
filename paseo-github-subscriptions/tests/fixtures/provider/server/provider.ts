@@ -170,7 +170,7 @@ export function fixtureProvider(): ProviderRegistration {
               commandChecks.set(sessionId, timer);
               return;
             }
-            if (text === "ask") {
+            if (text === "ask" || /^archive-fixture:ask\b/.test(text)) {
               emit({
                 type: "session.permission",
                 sessionId,

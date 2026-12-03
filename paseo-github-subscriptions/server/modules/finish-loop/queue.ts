@@ -1,7 +1,7 @@
 import type { PaseoApi, PaseoAgentQueueState } from '@getpaseo/client';
 import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { parentLink } from '../../core/session-roles.ts';
-import { channelHost } from '../answer-escalation/agent-channel.ts';
+import { channelHost, resolveTarget } from '../answer-escalation/agent-channel.ts';
 import type { EscalationTarget } from '../answer-escalation/config.ts';
 import { finishReport, type Sample } from './detect.ts';
 
@@ -42,12 +42,8 @@ export async function lowerPriority(client: DaemonClient, paseo: PaseoApi, local
   if (mains.length !== 1) return null;
   const main = mains[0]!;
   const chief = main === left ? right : left;
-  if (chief.labels?.role !== 'coordinator' || !chief.workspaceId ||
-    !Object.entries(target.agentLabels).every(([key, value]) => chief.labels?.[key] === value)) return null;
-  const workspaces = await channelHost(paseo, signal).workspaces();
-  const workspace = workspaces.find(entry => entry.id === chief.workspaceId);
-  return workspace && !workspace.archivedAt && workspace.labels?.includes(target.workspaceLabel)
-    ? { recipientId: chief.id, senderId: main.id } : null;
+  const current = await resolveTarget(channelHost(paseo, signal), target);
+  return current?.id === chief.id ? { recipientId: chief.id, senderId: main.id } : null;
 }
 
 export function watchPair(paseo: PaseoApi, [left, right]: [string, string], serverId: string, changed: () => void) {
