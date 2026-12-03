@@ -114,6 +114,7 @@ test('标题或本机、跨主机派发都能识别候选，标题不会把同�
   const agents = [
     { id: 'title', workspaceId: 'main-workspace' },
     { id: 'child', workspaceId: 'main-workspace', parentAgentId: 'title' },
+    { id: 'successor', workspaceId: 'main-workspace', parentAgentId: 'archived' },
     { id: 'local-parent', workspaceId: 'other' },
     { id: 'local-child', workspaceId: 'other', parentAgentId: 'local-parent', archivedAt: '2026-01-01' },
     { id: 'fleet-parent', workspaceId: 'other' },
@@ -128,7 +129,7 @@ test('标题或本机、跨主机派发都能识别候选，标题不会把同�
       { id: 'unrelated', parentAgentId: 'wrong-host' },
     ],
   }]);
-  assert.deepEqual(selected.map(agent => agent.id), ['title', 'local-parent', 'fleet-parent']);
+  assert.deepEqual(selected.map(agent => agent.id), ['title', 'successor', 'local-parent', 'fleet-parent']);
 });
 
 test('成功登记不提醒，缺标签或换人未接手时提醒一次，未知回执跨巡检去重', async () => {

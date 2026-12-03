@@ -42,7 +42,7 @@ export function reminderCandidates(local: HostAgents, workspaces: readonly Works
     if (!agent.workspaceId || !named.has(agent.workspaceId)) return false;
     const link = parent(agent);
     const localParent = link && (link.serverId ?? local.hostId) === local.hostId ? localById.get(link.agentId) : undefined;
-    return agent.labels?.role === 'main' || !localParent || localParent.workspaceId !== agent.workspaceId;
+    return agent.labels?.role === 'main' || !localParent || !!localParent.archivedAt || localParent.workspaceId !== agent.workspaceId;
   });
 }
 
