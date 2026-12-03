@@ -7,6 +7,7 @@ import { channelOpener, pickTarget } from '../answer-escalation/agent-channel.ts
 import type { EscalationSection } from '../answer-escalation/config.ts';
 import { isMainInstance, type Context, type Module } from '../types.ts';
 import { appendSample, confirmed, pairKey, readSample, WINDOW_MS, type Sample } from './detect.ts';
+import { lowerPriority, watchPair, withdrawalCandidate } from './queue.ts';
 
 const ID = 'ops.finishLoop';
 const MAX_PENDING = 64;
@@ -18,6 +19,7 @@ const IncidentSchema = z.object({
   lastAt: z.number().finite(),
   trips: z.number().int().positive(),
   delivery: z.enum(['started', 'queued', 'target-missing', 'target-in-loop', 'unknown', 'unavailable']),
+  withdrawal: z.enum(['started', 'withdrawn', 'already_dispatching', 'not_found', 'unknown']).optional(),
 });
 type Incident = z.infer<typeof IncidentSchema>;
 const StateSchema = z.object({ incidents: z.array(IncidentSchema) });
@@ -46,9 +48,12 @@ async function deliver(context: Context, incident: Incident, localServerId: stri
   try { host = await open(target.serverId); }
   catch { return 'unavailable'; }
   try {
-    const chief = pickTarget(target, await host.workspaces(), await host.agents(target.agentLabels));
-    if (!chief) return 'target-missing';
-    if ((!target.serverId || target.serverId === localServerId) && incident.agents.includes(chief.id)) return 'target-in-loop';
+    const workspaces = await host.workspaces();
+    const agents = await host.agents(target.agentLabels);
+    const local = !target.serverId || target.serverId === localServerId;
+    const eligible = local ? agents.filter(agent => !incident.agents.includes(agent.id)) : agents;
+    const chief = pickTarget(target, workspaces, eligible);
+    if (!chief) return local && pickTarget(target, workspaces, agents) ? 'target-in-loop' : 'target-missing';
     if (deadline.aborted) return 'unavailable';
     try { await host.send(chief.id, alertLine(incident), incident.id); }
     catch { return 'unknown'; }
@@ -68,6 +73,13 @@ const DELIVERY_STATUS: Record<Incident['delivery'], string> = {
   unknown: '幕僚长通知结果未知',
   unavailable: '幕僚长通道不可用',
 };
+const WITHDRAWAL_STATUS: Record<NonNullable<Incident['withdrawal']>, string> = {
+  started: '撤回结果待确认',
+  withdrawn: '已撤回一条排队完成通知',
+  already_dispatching: '通知已开始派发',
+  not_found: '队列中已无该通知',
+  unknown: '撤回结果未知',
+};
 
 export const finishLoopModule: Module = {
   id: ID,
@@ -81,6 +93,7 @@ export const finishLoopModule: Module = {
     const { signal } = controller;
     const series = new Map<string, readonly Sample[]>();
     const incidents = new Map<string, Incident>();
+    const watches = new Map<string, ReturnType<typeof watchPair>>();
     const seenTurns = new Map<string, string>();
     let serial = Promise.resolve();
     let pending = 0;
@@ -107,7 +120,7 @@ export const finishLoopModule: Module = {
     const queue = (read: () => Promise<void>) => {
       if (signal.aborted || failed) return;
       if (pending >= MAX_PENDING) {
-        series.clear();
+        for (const key of series.keys()) clearSeries(key);
         return;
       }
       pending++;
@@ -116,10 +129,16 @@ export const finishLoopModule: Module = {
         if (!signal.aborted && !failed) await read();
       }).catch(failedRead).finally(() => { pending--; });
     };
-    const clearAgent = (agentId: string, except?: string) => {
+    const clearSeries = (key: string) => {
+      series.delete(key);
+      watches.get(key)?.stop();
+      watches.delete(key);
+    };
+    const clearAgent = (agentId: string, except?: string, closeIncident = true) => {
       for (const [key, rows] of series) {
-        if (key !== except && rows.some(row => row.agentId === agentId || row.peerId === agentId)) series.delete(key);
+        if (key !== except && rows.some(row => row.agentId === agentId || row.peerId === agentId)) clearSeries(key);
       }
+      if (!closeIncident) return;
       for (const [key, record] of incidents) {
         if (key !== except && record.agents.includes(agentId)) {
           incidents.delete(key);
@@ -129,7 +148,7 @@ export const finishLoopModule: Module = {
     };
     const sweep = () => {
       const oldest = Date.now() - WINDOW_MS;
-      for (const [key, rows] of series) if ((rows.at(-1)?.at ?? 0) < oldest) series.delete(key);
+      for (const [key, rows] of series) if ((rows.at(-1)?.at ?? 0) < oldest) clearSeries(key);
       for (const [key, record] of incidents) {
         if (record.lastAt >= oldest) continue;
         incidents.delete(key);
@@ -138,8 +157,45 @@ export const finishLoopModule: Module = {
     };
     context.alert(() => {
       const last = [...incidents.values()].sort((a, b) => b.lastAt - a.lastAt)[0];
-      return last ? `${alertLine(last)} · ${DELIVERY_STATUS[last.delivery]}${incidents.size > 1 ? ` · 共 ${incidents.size} 起` : ''}` : null;
+      if (!last) return null;
+      const withdrawal = last.withdrawal ? ` · ${WITHDRAWAL_STATUS[last.withdrawal]}` : '';
+      return `${alertLine(last)} · ${DELIVERY_STATUS[last.delivery]}${withdrawal}${incidents.size > 1 ? ` · 共 ${incidents.size} 起` : ''}`;
     });
+
+    const tryWithdraw = async (key: string, serverId: string) => {
+      const incident = incidents.get(key);
+      const watch = watches.get(key);
+      const rows = series.get(key) ?? [];
+      if (!incident || incident.withdrawal || !watch || !confirmed(rows) || !watch.confirms(rows)) return;
+      const { client, paseo } = await context.services.daemon.ready();
+      let ref;
+      let id;
+      try {
+        const section = context.machine.section<EscalationSection>('escalation');
+        const address = await lowerPriority(client, paseo, serverId, incident.agents, signal, section.ok ? section.value.target : undefined);
+        if (!address || signal.aborted) return;
+        const receiving = await client.fetchAgentTimeline(address.recipientId, { direction: 'tail', limit: 12, timeout: 2000 });
+        if (!receiving.agent || receiving.agent.pendingPermissions?.length) return;
+        if (receiving.agent.status === 'running') {
+          const current = receiving.agent.activeTurn?.turnId;
+          if (!current || receiving.gap || (receiving.hasOlder && receiving.entries[0]?.turnId === current)) return;
+          const active = readSample(address.recipientId, serverId, current, receiving.entries);
+          if (!active || active.peerId !== address.senderId) return;
+        } else if (receiving.agent.status !== 'idle') return;
+        ref = watch.ref(address.recipientId);
+        id = withdrawalCandidate(await ref.list({ timeout: 2000 }), address, serverId, rows);
+      } catch { return; }
+      if (!id || signal.aborted) return;
+      incident.withdrawal = 'started';
+      await save();
+      if (signal.aborted) return;
+      try {
+        const result = await ref.withdraw(id, { timeout: 3000 });
+        incident.withdrawal = result.withdrawn ? 'withdrawn' : result.reason;
+      } catch { incident.withdrawal = 'unknown'; }
+      console.info(`[开发自动化] ${ID} ${incident.id} 撤回 ${incident.withdrawal}`);
+      await save();
+    };
 
     const remove = context.server.addHook('agent.turn.after', async ({ agent, turnId, outcome }) => {
       queue(async () => {
@@ -151,13 +207,17 @@ export const finishLoopModule: Module = {
         sweep();
         let sample: Sample | null = null;
         let serverId: string | undefined;
+        let exactTurn = outcome.kind !== 'completed';
+        let daemon;
         if (turnId && outcome.kind === 'completed') {
           try {
-            const { client } = await context.services.daemon.ready();
+            daemon = await context.services.daemon.ready();
             if (signal.aborted) return;
-            serverId = client.getLastServerInfoMessage()?.serverId;
-            const page = await client.fetchAgentTimeline(agent.id, { direction: 'tail', limit: 1, wholeTurns: true, timeout: 3000 });
-            if (serverId) sample = readSample(agent.id, serverId, turnId, page.entries);
+            serverId = daemon.client.getLastServerInfoMessage()?.serverId;
+            const page = await daemon.client.fetchAgentTimeline(agent.id, { direction: 'tail', limit: 24, timeout: 3000 });
+            exactTurn = !page.gap && page.entries.some(row => row.turnId === turnId) &&
+              (!page.hasOlder || page.entries[0]?.turnId !== turnId);
+            if (serverId && exactTurn) sample = readSample(agent.id, serverId, turnId, page.entries);
           } catch {
             // 连接、截断或轮次竞态分别由下一条完整记录重新建立证据。
           }
@@ -165,18 +225,30 @@ export const finishLoopModule: Module = {
         if (signal.aborted) return;
         const key = sample ? pairKey(sample.agentId, sample.peerId) : undefined;
         if (!key || !sample || !serverId) {
-          clearAgent(agent.id);
+          clearAgent(agent.id, undefined, exactTurn);
           return;
         }
         clearAgent(agent.id, key);
         const previous = series.get(key) ?? [];
         const rows = appendSample(previous, sample);
         if (rows === previous) return;
+        if (!rows.length) {
+          clearSeries(key);
+          return;
+        }
         series.set(key, rows);
+        if (daemon?.client.getLastServerInfoMessage()?.features?.agentMessageQueue && watches.size < 16 && !watches.has(key)) {
+          const source = serverId;
+          watches.set(key, watchPair(daemon.paseo, [sample.agentId, sample.peerId], source, () => {
+            const incident = incidents.get(key);
+            if (incident && !incident.withdrawal) queue(() => tryWithdraw(key, source));
+          }));
+        }
         const ongoing = incidents.get(key);
         if (ongoing) {
           ongoing.lastAt = Math.max(ongoing.lastAt, sample.at);
           needsSave = true;
+          await tryWithdraw(key, serverId);
           return;
         }
         if (!confirmed(rows)) return;
@@ -187,6 +259,8 @@ export const finishLoopModule: Module = {
         incidents.set(key, incident);
         // 先落意图，重启后接续观测，未知回执也不会触发第二次发送。
         await save();
+        if (signal.aborted) return;
+        await tryWithdraw(key, serverId);
         if (signal.aborted) return;
         incident.delivery = await deliver(context, incident, serverId, signal);
         console.info(`[开发自动化] ${ID} ${incident.agents.map(id => id.slice(0, 8)).join('/')} ${incident.trips} 轮，${incident.lastAt - incident.firstAt}ms，告警 ${incident.delivery}`);
@@ -202,6 +276,7 @@ export const finishLoopModule: Module = {
       remove();
       clearInterval(timer);
       controller.abort();
+      for (const watch of watches.values()) watch.stop();
       await serial;
       if (needsSave && !failed) await save();
     };

@@ -31,7 +31,7 @@ export function finishReport(text: string) {
   if (!report && rest.includes('<agent-response>')) return null;
   const reply = replyFingerprint(report?.[1] ?? '');
   if (reply === undefined) return null;
-  return { agentId: header[1]!, serverId: header[2]!, reply };
+  return { agentId: header[1]!, serverId: header[2]!, reply, pending: /^\s*It still has [^\n]+You will be notified again when it settles, errors, or needs permission\./.test(rest) };
 }
 
 export function readSample(agentId: string, serverId: string, turnId: string, entries: readonly Entry[]): Sample | null {
@@ -47,7 +47,7 @@ export function readSample(agentId: string, serverId: string, turnId: string, en
   const rest = rows.slice(1).map(row => row.item);
   if (rest.some(row => row.type !== 'assistant_message' && row.type !== 'reasoning')) return null;
   const reply = replyFingerprint(rest.flatMap(row => row.type === 'assistant_message' ? [row.text] : []).join('\n'));
-  const at = Date.parse(first.timestamp);
+  const at = Date.parse(rows.at(-1)!.timestamp);
   const messageId = item.callId.slice(MESSAGE_PREFIX.length);
   if (reply === undefined || !Number.isFinite(at) || !messageId) return null;
   return { agentId, peerId: report.agentId, messageId, at, reply, reportedReply: report.reply };
