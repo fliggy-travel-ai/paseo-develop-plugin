@@ -15,7 +15,7 @@ description: 部署、读回或回滚 Mac mini 与 MacBook 上运行的「开发
 
 1. **确认提交**：在临时检出中运行 `git fetch origin`，再运行 `git merge-base --is-ancestor <提交> origin/main`。退出码不为 0 时停止：只部署 `main` 上的提交。
 2. **读现有角色**：读安装目录的 `.deployment.json`，取 `role` 和 `commit`。`role` 为 `null` 时用 `compat`。没有该文件时，读安装目录的 `shared/instance.ts`。记下旧提交，回滚要用。
-3. **试运行**：在仓库的 `paseo-github-subscriptions/` 中运行 `node --experimental-strip-types scripts/deploy.ts --role <角色> --ref <提交> --dry-run`。核对输出的目录、提交、要检查的 Provider，以及重载后要发继续消息的候选会话。脚本报角色不一致时停止，请用户确认后才加 `--change-role`。
+3. **试运行**：在仓库的 `paseo-github-subscriptions/` 中运行 `node --experimental-strip-types scripts/deploy.ts --role <角色> --ref <提交> --dry-run`。核对输出的目录、提交、要检查的 Provider，以及重载后要发继续消息的候选会话。脚本提示读不到会话时，检查 Paseo 命令和连接。脚本报角色不一致时停止，请用户确认后才加 `--change-role`。
 4. **部署并重载**。去掉 `--dry-run`，加 `--reload`，直接执行。脚本记下插件托管 Provider 的运行中会话。重载后，脚本等 Provider 恢复，再给被打断的会话发继续消息。脚本确认消息没送达且会话仍未运行时，重发一次。退出码 3 表示有会话未确认恢复。查看脚本输出和会话记录，对结果未知的消息先核对送达情况。Provider 未恢复时按[排查](#排查)处理。脚本在重载前再读一次会话。在最后一次读取和重载之间自己结束本轮的会话也可能收到继续消息。脚本保留最近 3 份 `<安装目录>.prev-*` 备份。用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 调整份数。
 5. **读回与真机功能验收**：逐项满足才算完成（`deploy.ts` 只检查插件 `running` 与定时任务工作区模块，不代表改动功能可用）。
    - 脚本输出插件状态为 `running`；主实例或兼容实例还输出“定时任务工作区模块已运行”。

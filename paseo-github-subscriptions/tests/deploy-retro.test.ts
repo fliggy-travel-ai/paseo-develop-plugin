@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,10 +12,17 @@ test('试运行列出插件托管会话并提示直接重载', t => {
   const cli = join(temp, 'paseo');
   writeFileSync(cli, '#!/bin/sh\n[ "$1 $2" = "agent ls" ] || exit 1\n'
     + 'printf \'%s\\n\' \'[{"id":"test-agent","provider":"antigravity-fixture","status":"running"}]\'\n', { mode: 0o700 });
-  const output = execFileSync(process.execPath, ['--experimental-strip-types', 'scripts/deploy.ts', '--role', 'provider',
-    '--ref', 'HEAD', '--paseo', cli, '--target', join(temp, 'unused'), '--dry-run'], { encoding: 'utf8' });
-  assert.match(output, /test-agent/);
-  assert.match(output, /加 --reload 直接重载/);
+  const preview = (paseo: string) => spawnSync(process.execPath, ['--experimental-strip-types', 'scripts/deploy.ts', '--role', 'provider',
+    '--ref', 'HEAD', '--paseo', paseo, '--target', join(temp, 'unused'), '--dry-run'], { encoding: 'utf8' });
+  const running = preview(cli);
+  assert.equal(running.status, 0);
+  assert.match(running.stdout, /test-agent/);
+  assert.match(running.stdout, /加 --reload 直接重载/);
+
+  const unavailable = preview(join(temp, 'missing-cli'));
+  assert.equal(unavailable.status, 0);
+  assert.match(unavailable.stderr, /试运行未能读取候选会话/);
+  assert.doesNotMatch(unavailable.stdout, /候选会话（现在在运行）：无/);
 });
 
 test('临时检出检查识别真实路径和子目录，只打印匹配项的清理命令', t => {

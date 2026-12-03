@@ -90,10 +90,14 @@ async function main() {
   console.log(`需要检查运行中轮次的 Provider：${hosted.length ? hosted.join('、') : '无'}`);
   if (options.dryRun) {
     if (options.resumeInterrupted && hosted.length) {
-      const busy = runningTurns(listAgents(options), hosted);
-      console.log(`重载后要发继续消息的候选会话（现在在运行）：${busy.length ? '' : '无'}`);
-      for (const agent of busy) console.log(`- ${describeAgent(agent)}`);
-      if (busy.length) console.log('部署时去掉 --dry-run，加 --reload 直接重载。脚本会尝试恢复被打断的会话。');
+      try {
+        const busy = runningTurns(listAgents(options), hosted);
+        console.log(`重载后要发继续消息的候选会话（现在在运行）：${busy.length ? '' : '无'}`);
+        for (const agent of busy) console.log(`- ${describeAgent(agent)}`);
+        if (busy.length) console.log('部署时去掉 --dry-run，加 --reload 直接重载。脚本会尝试恢复被打断的会话。');
+      } catch {
+        console.warn('试运行未能读取候选会话。请核对 Paseo 命令和守护进程连接。');
+      }
     }
     console.log('试运行：不导出、不替换、不重载、不发消息。');
     return;
