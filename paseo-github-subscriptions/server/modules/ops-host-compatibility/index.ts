@@ -56,7 +56,7 @@ export const hostCompatibilityModule: Module = {
     const startedAt = Date.now();
     const log = (line: string) => console.warn(`[开发自动化·宿主 Paseo 兼容性] ${line}`);
     const machineName = context.machine.machine ?? hostname();
-    const notifier = createNotifier(context.machine, directory, { daemon: context.services.daemon, subject: '宿主兼容性通知', log });
+    const notifier = createNotifier(context.machine, directory, { daemon: context.services.daemon, targetAlerts: context.services.main?.escalationTargets, subject: '宿主兼容性通知', log });
     void notifier.catch(error => context.fail(error));
     let stopped = false;
     let pending: Promise<void> | null = null;

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { SharedDaemon } from '../../core/daemon.ts';
 import type { LoadedMachineConfig } from '../../core/machine-config.ts';
 import { AgentChannelError, channelOpener, createAgentChannel, type AgentChannelHost } from '../answer-escalation/agent-channel.ts';
+import type { EscalationTargetAlerts } from '../answer-escalation/target-alerts.ts';
 import type { EscalationSection } from '../answer-escalation/config.ts';
 import { prefilter } from '../answer-escalation/prefilter.ts';
 import { credentialFingerprint, postNotice, webhookCredentials, webhookPayload, type WebhookCredentials } from '../answer-escalation/webhook.ts';
@@ -28,7 +29,7 @@ export function pruneAutomationSeen(seen: Record<string, number>, now: number) {
  * 连续投递失败计数：幕僚长通道发送报错（包括结果未知）、webhook 读不到凭据、请求失败都算一次失败；送达后清零。
  * 达到阈值后 alert() 返回告警文案，由所属模块通过 modules.status 显示在控制台。预筛跳过和容量事件只记录，不计数。
  */
-export async function createNotifier(machine: LoadedMachineConfig, directory: string, options: { daemon?: Pick<SharedDaemon, 'ready'>; open?: (serverId: string | undefined) => Promise<AgentChannelHost>; subject?: string; log?: (line: string) => void } = {}) {
+export async function createNotifier(machine: LoadedMachineConfig, directory: string, options: { daemon?: Pick<SharedDaemon, 'ready'>; open?: (serverId: string | undefined) => Promise<AgentChannelHost>; subject?: string; targetAlerts?: EscalationTargetAlerts; log?: (line: string) => void } = {}) {
   const section = machine.section<EscalationSection>('escalation');
   if (!section.ok) throw Error(section.error);
   const path = join(directory, 'notification-state.json');
@@ -38,7 +39,7 @@ export async function createNotifier(machine: LoadedMachineConfig, directory: st
   const abort = new AbortController();
   const open = options.open ?? (options.daemon ? channelOpener(() => options.daemon!.ready(), abort.signal) : null);
   if (section.value.channel === 'paseo-agent' && !open) throw Error('升级通知通道为 paseo-agent，但没有守护进程连接');
-  const agentChannel = section.value.channel === 'paseo-agent' ? createAgentChannel({ target: section.value.target, open: open! }) : null;
+  const agentChannel = section.value.channel === 'paseo-agent' ? createAgentChannel({ target: section.value.target, targetAlerts: options.targetAlerts, open: open! }) : null;
   const health = new DeliveryHealth(options.log ?? (line => console.error(`[开发自动化] ${line}`)), undefined, options.subject ?? '通知');
   // 插件停止打断的请求不算投递失败。
   const failed = (fingerprint: string, error: unknown) => {

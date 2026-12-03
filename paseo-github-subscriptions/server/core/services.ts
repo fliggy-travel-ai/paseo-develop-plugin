@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { EscalationTargetAlerts } from '../modules/answer-escalation/target-alerts.ts';
 import { Runtime } from '../runtime.ts';
 import { BrowserBridge } from '../browser-bridge.ts';
 import { PresenceRuntime } from '../presence.ts';
@@ -26,6 +28,7 @@ const STALLED_CACHE_MS = STALLED_SCAN_INTERVAL_MS;
 export class MainServices {
   readonly webLedger = new WebRequestLedger();
   readonly webExecutor: WebRequestExecutor;
+  readonly escalationTargets: EscalationTargetAlerts;
   host: ModuleHost | null = null;
   runtime: Runtime | null = null;
   browser: BrowserBridge | null = null;
@@ -56,6 +59,7 @@ export class MainServices {
     this.directory = directory;
     this.daemon = daemon;
     this.home = home ?? directory;
+    this.escalationTargets = new EscalationTargetAlerts(join(directory, 'escalation', 'target-alerts.json'));
     this.webExecutor = new WebRequestExecutor(directory, {
       syncStatus: now => this.browser?.syncStatus(now) ?? { connected: false, hasFreshInstance: false, hasStaleInstance: false, freshSessions: [], activeSessions: [] },
       freshSessions: now => this.browser?.freshSessions(now) ?? [],

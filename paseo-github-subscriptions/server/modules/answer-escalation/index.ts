@@ -47,6 +47,7 @@ export const escalationModule: Module<EscalationSection> = {
       machineName: context.machine.machine ?? 'local',
       section: config,
       settings,
+      targetAlerts: services.main?.escalationTargets,
       localKeywords: () =>
         config.ownerOnly?.localKeywords ??
         machineOwnerOnly?.localKeywords ??

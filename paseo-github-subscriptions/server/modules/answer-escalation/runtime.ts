@@ -21,7 +21,8 @@ import { loadState, saveState } from '../../notify/store.ts';
 import { DEFAULT_LOCAL_CONFIRM_KEYWORDS } from '../../questions.ts';
 import type { RuntimeSettings, EscalationSection } from './config.ts';
 import { createSender } from './deliver.ts';
-import { channelOpener, createAgentChannel, pickTarget } from './agent-channel.ts';
+import { channelOpener, createAgentChannel, resolveTarget } from './agent-channel.ts';
+import type { EscalationTargetAlerts } from './target-alerts.ts';
 import { DeliveryHealth, deliveryFailureOf } from './delivery-health.ts';
 import { prefilter } from './prefilter.ts';
 import { QuotaAlerts, isQuotaError, postQuotaAlert, quotaWebhookConfigPath, quotaWebhookCredentials, quotaWebhookFileDir } from './quota.ts';
@@ -38,6 +39,7 @@ export interface EscalationOptions {
   machineName: string;
   section: EscalationSection;
   settings: SettingsStore<RuntimeSettings>;
+  targetAlerts?: EscalationTargetAlerts;
   /** 旧插件仍启用时不能发送，否则同一事件会发两次。给出原因就不启动，面板显示原因。 */
   blocked?: string;
   /** 测试用：替换额度报警凭据的读取。 */
@@ -90,7 +92,6 @@ export class EscalationRuntime {
   private readonly inflight = new Set<Promise<unknown>>();
   /** 共享连接；幕僚长通道的目标解析和测试通知用。 */
   private handles: Pick<Awaited<ReturnType<SharedDaemon['ready']>>, 'paseo' | 'client'> | null = null;
-  private targetCache: { at: number; value: NonNullable<EscalationSnapshot['target']> } | null = null;
   /** 同一 webhook 连续投递失败的计数，达到阈值时快照 error 告警。 */
   private readonly deliveryHealth: DeliveryHealth;
 
@@ -197,7 +198,7 @@ export class EscalationRuntime {
       records: this.records,
       ...(section.channel === 'paseo-agent' ? {
         agentChannel: createAgentChannel({
-          target: section.target,
+          target: section.target, targetAlerts: this.options.targetAlerts,
           sourceServerId: client.getLastServerInfoMessage()?.serverId ?? null,
           open: channelOpener(async () => ({ paseo, client }), this.lifetime.signal),
           needOf: id => { const labels = engine.state.agents?.[id]?.labels; return labels?.need || labels?.issue || null; },
@@ -621,9 +622,8 @@ export class EscalationRuntime {
       const handles = this.handles;
       if (!handles) return { sent: false, message: '测试通知发送失败：还没有连上守护进程' };
       try {
-        const delivered = await createAgentChannel({ target: this.options.section.target, open: channelOpener(async () => handles, this.lifetime.signal) })(notice);
+        const delivered = await createAgentChannel({ target: this.options.section.target, targetAlerts: this.options.targetAlerts, open: channelOpener(async () => handles, this.lifetime.signal) })(notice);
         this.deliveryHealth.clear();
-        this.targetCache = null;
         return { sent: true, message: `测试通知已排队发给幕僚长会话（${delivered.title || delivered.agentId}）` };
       } catch (error) { return { sent: false, message: `测试通知发送失败：${summarizeError(error)}` }; }
     }
@@ -637,11 +637,10 @@ export class EscalationRuntime {
 
   acknowledge(id: string) { return this.records.acknowledge(id); }
 
-  /** 幕僚长通道当前解析到的目标会话，60 秒内只查一次；webhook 通道返回 null。 */
+  /** 幕僚长通道当前解析到的目标会话，每次现查；webhook 通道返回 null。 */
   private async targetStatus(): Promise<EscalationSnapshot['target']> {
     const { channel, target } = this.options.section;
     if (channel !== 'paseo-agent') return null;
-    if (this.targetCache && Date.now() - this.targetCache.at < WEBHOOK_CACHE_MS) return this.targetCache.value;
     const base = { workspaceLabel: target.workspaceLabel, agentLabels: target.agentLabels };
     const handles = this.handles;
     let value: NonNullable<EscalationSnapshot['target']>;
@@ -650,12 +649,11 @@ export class EscalationRuntime {
       try {
         const host = await channelOpener(async () => handles, this.lifetime.signal)(target.serverId);
         let chief;
-        try { chief = pickTarget(target, await host.workspaces(), await host.agents(target.agentLabels)); }
+        try { chief = await resolveTarget(host, this.options.targetAlerts); }
         finally { await host.close?.().catch(() => {}); }
         value = { found: Boolean(chief), agentId: chief?.id ?? null, title: chief?.title ?? null, host: await this.hostName(handles.client, target.serverId), ...base, error: null };
       } catch { value = { found: false, agentId: null, title: null, host: null, ...base, error: '连不上目标主机或读不到会话列表' }; }
     }
-    this.targetCache = { at: Date.now(), value };
     return value;
   }
 
@@ -672,17 +670,18 @@ export class EscalationRuntime {
     const settings = this.settings();
     const blocked = this.options.blocked ?? null;
     const failed = this.health === 'failed' || blocked !== null;
+    const target = await this.targetStatus();
     return {
       enabled: settings.enabled,
       status: failed ? 'error' : settings.enabled ? 'running' : 'stopped',
-      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? (settings.enabled ? this.deliveryHealth.alert() ?? await this.quotaCredentialWarning() : null),
+      error: this.error ?? blocked ?? this.options.settings.error() ?? this.rolesError ?? (settings.enabled ? (target?.found ? this.options.targetAlerts?.alert() : null) ?? this.deliveryHealth.alert() ?? await this.quotaCredentialWarning() : null),
       blockedReason: blocked,
       timezone: settings.timezone,
       immediate: settings.immediate,
       delayMinutes: settings.delayMinutes,
       webhook: await this.webhookStatus(),
       channel: this.options.section.channel ?? 'webhook',
-      target: await this.targetStatus(),
+      target,
       pendingEvents: this.records.pending().map(item => ({ id: item.id, agentId: item.agentId, sessionTitle: item.sessionTitle, workspaceId: item.workspaceId, questionText: item.questionText, notifiedAt: item.at, delivery: item.delivery })),
       recentDeliveries: this.records.recent().map(item => ({ id: item.id, agentId: item.agentId, sessionTitle: item.sessionTitle, summary: item.summary, at: item.at, delivery: item.delivery, status: item.status })),
       recentClosures: this.records.closures().map(item => ({ id: item.id, agentId: item.agentId, sessionTitle: item.sessionTitle, summary: item.summary, at: item.closedAt!, reason: CLOSED_REASON_TEXT[item.closedReason!] ?? '来源已不再等待' })),

@@ -83,12 +83,6 @@
     ],
     "delayMinutes": 0,
     "channel": "paseo-agent",
-    "target": {
-      "workspaceLabel": "幕僚长",
-      "agentLabels": {
-        "role": "coordinator"
-      }
-    },
     "webhook": {
       "urlService": "示例-webhook-地址",
       "authService": "示例-webhook-鉴权",

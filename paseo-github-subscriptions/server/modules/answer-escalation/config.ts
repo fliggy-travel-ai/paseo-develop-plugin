@@ -4,15 +4,16 @@ import { EscalationScheduleSchema, ImmediateWindowSchema, type EscalationSchedul
 import { OwnerOnlyConfigSchema } from '../../questions.ts';
 import { WebhookConfigSchema } from './webhook.ts';
 
-/** 升级通知发给哪个 Paseo 会话：带工作区标签的工作区中、会话标签全部匹配的未归档会话，多个取最近活动的。 */
+export const DEFAULT_ESCALATION_TARGET = { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' } };
+
+/** 旧配置中的匹配字段继续可读，候选使用统一的总协调条件。 */
 export const EscalationTargetSchema = z.strictObject({
-  workspaceLabel: z.string().min(1),
-  agentLabels: z.record(z.string(), z.string()),
+  workspaceLabel: z.string().min(1).optional(),
+  agentLabels: z.record(z.string(), z.string()).optional(),
   /** 目标会话所在主机的 serverId（经已登记主机通道发送）。不写表示本机。 */
   serverId: z.string().min(1).optional(),
-});
+}).transform(({ serverId }) => ({ ...DEFAULT_ESCALATION_TARGET, ...(serverId ? { serverId } : {}) }));
 export type EscalationTarget = z.infer<typeof EscalationTargetSchema>;
-export const DEFAULT_ESCALATION_TARGET: EscalationTarget = { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' } };
 
 /**
  * machine.json 的 `escalation` 区块。全部有默认值：时段规则沿用旧插件文档的新加坡时间，
@@ -27,11 +28,7 @@ export const EscalationSectionSchema = z.strictObject({
   delayMinutes: EscalationScheduleSchema.shape.delayMinutes,
   /** 投递通道：webhook（默认，改动前的行为）或 paseo-agent（发给幕僚长会话）。 */
   channel: z.enum(['webhook', 'paseo-agent']).default('webhook'),
-  target: z.strictObject({
-    workspaceLabel: z.string().min(1).default(DEFAULT_ESCALATION_TARGET.workspaceLabel),
-    agentLabels: z.record(z.string(), z.string()).default(DEFAULT_ESCALATION_TARGET.agentLabels),
-    serverId: z.string().min(1).optional(),
-  }).default(DEFAULT_ESCALATION_TARGET),
+  target: EscalationTargetSchema.prefault({}),
   webhook: WebhookConfigSchema.optional(),
   quotaAlerts: z.strictObject({
     enabled: z.boolean().default(true),

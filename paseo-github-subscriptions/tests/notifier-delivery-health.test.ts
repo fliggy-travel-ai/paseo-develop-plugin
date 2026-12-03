@@ -11,7 +11,7 @@ import { startModules } from '../server/core/modules.ts';
 /** 收尾、容量和换号通知器的连续投递失败告警。 */
 
 const chiefWorkspace = { id: 'w-chief', labels: ['幕僚长'], archivedAt: null };
-const chief = { id: 'chief', workspaceId: 'w-chief', labels: { role: 'coordinator' }, archivedAt: null, updatedAt: '2026-12-01T00:00:00Z' };
+const chief = { id: 'chief', workspaceId: 'w-chief', labels: { role: 'coordinator' }, archivedAt: null, createdAt: '2026-12-01T00:00:00Z' };
 
 /** 可切换的幕僚长主机：missing 时找不到目标会话，failSend 时发送报错（结果未知）。 */
 function switchableHost() {
@@ -20,6 +20,7 @@ function switchableHost() {
   const host: AgentChannelHost = {
     workspaces: async () => [chiefWorkspace],
     agents: async () => mode.missing ? [] : [chief],
+    readAgent: async () => mode.missing ? null : chief,
     send: async (_agentId, _text, messageId) => { if (mode.failSend) throw new Error('SEND_FAILED'); sent.push(messageId); },
     close: async () => {},
   } as AgentChannelHost;

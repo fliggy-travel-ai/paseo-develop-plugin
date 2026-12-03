@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { questionSummary } from '../../notify/protocol.ts';
 import { atomicWrite } from '../../storage.ts';
-import { channelOpener, pickTarget } from '../answer-escalation/agent-channel.ts';
+import { channelOpener, resolveTarget } from '../answer-escalation/agent-channel.ts';
 import type { EscalationSection, EscalationTarget } from '../answer-escalation/config.ts';
 import { postNotice, webhookCredentials } from '../answer-escalation/webhook.ts';
 import { isMainInstance, type Context, type Module } from '../types.ts';
@@ -50,12 +50,10 @@ async function deliverToChief(context: Context, target: EscalationTarget, incide
   try { host = await open(target.serverId); }
   catch { return 'unavailable'; }
   try {
-    const workspaces = await host.workspaces();
-    const agents = await host.agents(target.agentLabels);
+    const chief = await resolveTarget(host, context.services.main?.escalationTargets);
+    if (!chief) return 'target-missing';
     const local = !target.serverId || target.serverId === localServerId;
-    const eligible = local ? agents.filter(agent => !incident.agents.includes(agent.id)) : agents;
-    const chief = pickTarget(target, workspaces, eligible);
-    if (!chief) return local && pickTarget(target, workspaces, agents) ? 'target-in-loop' : 'target-missing';
+    if (local && incident.agents.includes(chief.id)) return 'target-in-loop';
     if (deadline.aborted) return 'unavailable';
     try { await host.send(chief.id, line, incident.id); }
     catch { return 'unknown'; }

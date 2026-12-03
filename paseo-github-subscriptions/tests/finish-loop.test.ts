@@ -134,7 +134,7 @@ test('旧宿主的失败回合可告警，实时选中未归档的现任幕僚�
       paseo: {
         workspaces: { list: async () => page([{ id: workspaceId, labels: ['幕僚长'] }]) },
         agents: { list: async () => page([{ agent: previous }, { agent: successor }]),
-          ref: (id: string) => ({ send: async (text: string) => {
+          ref: (id: string) => ({ refresh: async () => ({ agent: id === successor.id ? successor : previous }), send: async (text: string) => {
             assert.match(text, /已归档会话被完成通知唤醒/);
             recordRecipient(id);
           } }),
@@ -219,6 +219,8 @@ for (const entry of cases) {
     });
     const target = { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' } };
     const page = (entries: unknown[]) => ({ entries, pageInfo: { hasMore: false } });
+    const coordinator = (id: string) => ({ id, labels: target.agentLabels, workspaceId: 'chief-workspace',
+      createdAt: id === 'chief' ? '2026-12-02T00:00:00Z' : '2026-12-01T00:00:00Z' });
     const paseo = {
       workspaces: { list: async () => {
         if (chief === 'unavailable') throw Error('读取失败');
@@ -227,9 +229,10 @@ for (const entry of cases) {
       agents: {
         list: async () => {
           const ids = chief === 'missing' ? [] : chief === 'in-loop' ? ['A'] : ['A', 'chief'];
-          return page(ids.map(id => ({ agent: { id, labels: target.agentLabels, workspaceId: 'chief-workspace' } })));
+          return page(ids.map(id => ({ agent: coordinator(id) })));
         },
         ref: (id: string) => ({
+          refresh: async () => ({ agent: coordinator(id) }),
           send: async (text: string) => {
             sends.push([id, text]);
             if (chief === 'unknown') throw Error('发送结果未知');

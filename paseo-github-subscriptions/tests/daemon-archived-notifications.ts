@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { EscalationSnapshot } from '../shared/escalation.ts';
 import { Harness, PLUGIN_ID, mcpSession, pluginRoot, sleep, startGithubFixture, waitFor } from './daemon-lib.ts';
 
 const fixtureLabel = 'fixture-archived-at';
 
 // 普通归档路径在发布版上不会唤醒。只在临时插件副本为一条真实宿主时间线注入归档字段，
 // 用于构造现场输入并保留真实钩子、通知投递和重载。守护进程与会话状态不变。
-async function installArchiveFixture(harness: Harness) {
-  await harness.stagePlugin();
-  await harness.writeToken();
+async function archiveFixture(harness: Harness) {
   const file = join(harness.stage, 'server/daemon.ts');
   const source = await readFile(file, 'utf8');
   const anchor = '        return {\n          paseo: createPaseoApi(active), client: active';
@@ -22,7 +21,6 @@ async function installArchiveFixture(harness: Harness) {
         };
 `;
   await writeFile(file, source.replace(anchor, injected + anchor));
-  await harness.cli(['plugin', 'install', harness.stage], 120_000);
 }
 
 const github = await startGithubFixture();
@@ -33,7 +31,14 @@ try {
   await harness.cli(['plugin', 'install', join(pluginRoot, 'tests/fixtures/provider')]);
   const { client, paseo, mcp } = connection = await harness.connect();
   const queueSupported = client.getLastServerInfoMessage()?.features?.agentMessageQueue === true;
-  if (!queueSupported) await installArchiveFixture(harness);
+  await harness.stagePlugin();
+  await harness.writeToken();
+  await writeFile(join(harness.home, 'github-subscriptions/machine.json'), JSON.stringify({
+    version: 1, modules: { 'answer.escalation': true },
+    escalation: { channel: 'paseo-agent', newObjects: false, quotaAlerts: { enabled: false } },
+  }), { mode: 0o600 });
+  if (!queueSupported) await archiveFixture(harness);
+  await harness.cli(['plugin', 'install', harness.stage], 120_000);
   const workspace = await paseo.workspaces.create({
     source: { kind: 'directory', path: join(harness.base, 'work') }, title: '归档会话通知验证',
   });
@@ -53,6 +58,42 @@ try {
     assert.equal(result.structuredContent?.success, true);
   };
   const timeline = async (id: string) => (await client.fetchAgentTimeline(id, { direction: 'tail', limit: 20 })).entries;
+  const role = { role: 'coordinator' };
+  const previous = await create('前任幕僚长', role);
+  const chief = await create('现任幕僚长', role);
+  await previous.send('让前任的更新时间晚于现任');
+  const chiefSnapshot = (await chief.refresh())?.agent;
+  assert.ok(chiefSnapshot);
+  await waitFor(async () => {
+    const agent = (await previous.refresh())?.agent;
+    return agent?.status === 'idle' && Date.parse(agent.updatedAt) > Date.parse(chiefSnapshot.updatedAt);
+  }, '前任的活动时间晚于现任');
+  const snapshot = async () => await client.invokePluginRpc(PLUGIN_ID, 'escalation.snapshot', {}) as EscalationSnapshot;
+  const conflict = await waitFor(async () => {
+    const value = await snapshot();
+    return value.target?.found && value;
+  }, '候选快照可读');
+  assert.equal(conflict.target?.agentId, chief.id);
+  assert.ok(conflict.error?.includes('幕僚长工作区有多个总协调候选'));
+  for (const id of [previous.id, chief.id]) assert.ok(conflict.error?.includes(id));
+  for (let count = 0; count < 2; count++) {
+    const delivered = await client.invokePluginRpc(PLUGIN_ID, 'escalation.test-webhook', {}) as { sent: boolean };
+    assert.equal(delivered.sent, true);
+  }
+  const testNotices = async (id: string) => (await timeline(id)).filter(({ item }) =>
+    item.type === 'user_message' && item.text.startsWith('【升级通知】测试'));
+  await waitFor(async () => (await testNotices(chief.id)).length === 2, '现任收到两条测试通知');
+  assert.equal((await testNotices(previous.id)).length, 0);
+  const warningCount = async () => (await harness.readText('daemon.log')).split('\n').filter(line =>
+    line.includes('幕僚长工作区有多个总协调候选')).length;
+  assert.equal(await warningCount(), 1);
+  await previous.archive();
+  const single = await snapshot();
+  assert.equal(single.target?.agentId, chief.id);
+  assert.ok(!single.error?.includes('有多个总协调候选'));
+  assert.equal(await warningCount(), 1);
+  console.log('前任更新更晚；现任实收 2 条，前任 0 条。同组只告警一次，归档前任后快照清除告警');
+
   const reports = async (id: string, kind = 'agent_finished') => (await timeline(id)).filter(({ item }) =>
     item.type === 'tool_call' && item.name === kind);
   await send(active.id, first.id, 'finish-loop:200');
@@ -92,7 +133,6 @@ try {
   } else {
     const archivedAt = new Date().toISOString();
     const fixture = await create('归档唤醒证据夹具', { [fixtureLabel]: archivedAt });
-    const chief = await create('现任幕僚长', { role: 'coordinator' });
     const permission = await create('权限通知来源');
     const completed = await create('完成通知来源');
     const alerts = async () => (await timeline(chief.id)).flatMap(({ item }) =>

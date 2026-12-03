@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentChannelError, agentMessage, createAgentChannel, pickTarget, withoutSelf, type AgentChannelHost, type TargetAgent, type TargetWorkspace } from '../server/modules/answer-escalation/agent-channel.ts';
+import { AgentChannelError, agentMessage, createAgentChannel, resolveTarget, withoutSelf, type AgentChannelHost, type TargetAgent, type TargetWorkspace } from '../server/modules/answer-escalation/agent-channel.ts';
+import { EscalationTargetAlerts } from '../server/modules/answer-escalation/target-alerts.ts';
 import { DEFAULT_ESCALATION_TARGET, EscalationSectionSchema } from '../server/modules/answer-escalation/config.ts';
 import { createSender } from '../server/modules/answer-escalation/deliver.ts';
 import { webhookPayload } from '../server/modules/answer-escalation/webhook.ts';
@@ -25,12 +26,12 @@ const workspaces: TargetWorkspace[] = [
   { id: 'w-main', labels: ['主会话'] },
 ];
 const agents: TargetAgent[] = [
-  { id: 'chief-old', workspaceId: 'w-chief', labels: { role: 'coordinator' }, updatedAt: '2026-12-01T00:00:00.000Z' },
-  { id: 'chief-new', workspaceId: 'w-chief', labels: { role: 'coordinator' }, updatedAt: '2026-12-02T00:00:00.000Z' },
-  { id: 'chief-archived', workspaceId: 'w-chief', labels: { role: 'coordinator' }, updatedAt: '2026-12-03T00:00:00.000Z', archivedAt: '2026-12-03T00:00:00.000Z' },
-  { id: 'chief-in-archived-workspace', workspaceId: 'w-old', labels: { role: 'coordinator' }, updatedAt: '2026-12-04T00:00:00.000Z' },
-  { id: 'helper', workspaceId: 'w-chief', labels: { role: 'module' }, updatedAt: '2026-12-05T00:00:00.000Z' },
-  { id: 'main', workspaceId: 'w-main', labels: { role: 'coordinator' }, updatedAt: '2026-12-06T00:00:00.000Z' },
+  { id: 'chief-old', workspaceId: 'w-chief', labels: { role: 'coordinator' }, createdAt: '2026-12-01T00:00:00.000Z' },
+  { id: 'chief-new', workspaceId: 'w-chief', labels: { role: 'coordinator' }, createdAt: '2026-12-02T00:00:00.000Z' },
+  { id: 'chief-archived', workspaceId: 'w-chief', labels: { role: 'coordinator' }, createdAt: '2026-12-03T00:00:00.000Z', archivedAt: '2026-12-03T00:00:00.000Z' },
+  { id: 'chief-in-archived-workspace', workspaceId: 'w-old', labels: { role: 'coordinator' }, createdAt: '2026-12-04T00:00:00.000Z' },
+  { id: 'helper', workspaceId: 'w-chief', labels: { role: 'module' }, createdAt: '2026-12-05T00:00:00.000Z' },
+  { id: 'main', workspaceId: 'w-main', labels: { role: 'coordinator' }, createdAt: '2026-12-06T00:00:00.000Z' },
 ];
 
 function fakeHost(overrides: Partial<AgentChannelHost> = {}) {
@@ -39,6 +40,7 @@ function fakeHost(overrides: Partial<AgentChannelHost> = {}) {
   const host: AgentChannelHost = {
     workspaces: async () => workspaces,
     agents: async labels => { state.labels = labels; return agents.filter(a => Object.entries(labels).every(([k, v]) => a.labels?.[k] === v)); },
+    readAgent: async id => agents.find(agent => agent.id === id) ?? null,
     send: async (agentId, text, messageId) => { sent.push({ agentId, text, messageId }); },
     close: async () => { state.closed++; },
     ...overrides,
@@ -53,12 +55,39 @@ test('配置：默认仍走 webhook（改动前的行为），目标默认是“
   const remote = EscalationSectionSchema.parse({ channel: 'paseo-agent', target: { serverId: 'srv_target' } });
   assert.deepEqual(remote.target, { workspaceLabel: '幕僚长', agentLabels: { role: 'coordinator' }, serverId: 'srv_target' });
   assert.throws(() => EscalationSectionSchema.parse({ channel: 'grok' }));
+  assert.deepEqual(EscalationSectionSchema.parse({
+    target: { workspaceLabel: '旧配置', agentLabels: { role: 'chief-of-staff' }, serverId: 'srv_target' },
+  }).target, remote.target);
 });
 
-test('找目标：只取带工作区标签、未归档的工作区中标签匹配的未归档会话，多个取最近活动的', () => {
-  assert.equal(pickTarget(DEFAULT_ESCALATION_TARGET, workspaces, agents)?.id, 'chief-new');
-  assert.equal(pickTarget({ workspaceLabel: '幕僚长', agentLabels: { role: 'module' } }, workspaces, agents)?.id, 'helper');
-  assert.equal(pickTarget({ workspaceLabel: '不存在', agentLabels: { role: 'coordinator' } }, workspaces, agents), null);
+test('找目标：只取幕僚长工作区中未归档的 coordinator，创建时间相同按编号排序', async () => {
+  const first = agents[1]!;
+  const second = { ...first, id: 'last' };
+  const wrongWorkspace = { ...agents[0]!, workspaceId: 'w-main' };
+  const archived = agents[2]!;
+  const host = fakeHost({
+    agents: async () => [second, wrongWorkspace, archived, first],
+    readAgent: async id => id === second.id ? second : first,
+  }).host;
+  assert.equal((await resolveTarget(host))?.id, first.id);
+  assert.equal(await resolveTarget(fakeHost({ workspaces: async () => [] }).host), null);
+});
+
+test('列表读完后若最新候选已归档，投给重读后仍有效的候选', async () => {
+  const previous = agents[0]!;
+  const successor = agents[1]!;
+  const reads: string[] = [];
+  const fake = fakeHost({
+    agents: async () => [previous, successor],
+    readAgent: async id => {
+      reads.push(id);
+      return id === successor.id ? { ...successor, archivedAt: '2026-12-03T00:00:00.000Z' } : previous;
+    },
+  });
+  const send = createAgentChannel({ target: DEFAULT_ESCALATION_TARGET, open: async () => fake.host });
+  await send(notice());
+  assert.deepEqual(reads, [successor.id, previous.id]);
+  assert.deepEqual(fake.sent.map(item => item.agentId), [previous.id]);
 });
 
 test('同一事件一行正文，合并成员各自保留可执行字段', () => {
@@ -88,7 +117,7 @@ test('不发给自己：来源是幕僚长会话时返回 null；合并通知去
   assert.equal(withoutSelf(notice({ events: [notice({ id: 'a', agentId: 'chief-new' })] }), 'chief-new'), null);
 });
 
-test('通道：发给最近活动的幕僚长会话，messageId 为通知编号，按会话标签过滤，用完关闭连接', async () => {
+test('通道：发给创建时间最新的幕僚长会话，messageId 为通知编号，按会话标签过滤，用完关闭连接', async () => {
   const fake = fakeHost();
   const opened: Array<string | undefined> = [];
   const send = createAgentChannel({ target: { ...DEFAULT_ESCALATION_TARGET, serverId: 'srv_target' }, open: async id => { opened.push(id); return fake.host; } });
@@ -102,7 +131,7 @@ test('通道：发给最近活动的幕僚长会话，messageId 为通知编号�
 });
 
 test('通道：找不到目标、连不上主机、读列表失败都是已知没有发送；发送报错是结果未知；来源是自己只记录', async () => {
-  const missing = createAgentChannel({ target: { workspaceLabel: '不存在', agentLabels: { role: 'coordinator' } }, open: async () => fakeHost().host });
+  const missing = createAgentChannel({ target: DEFAULT_ESCALATION_TARGET, open: async () => fakeHost({ agents: async () => [] }).host });
   await assert.rejects(missing(notice()), (e: unknown) => e instanceof AgentChannelError && e.agentFailure === 'target-missing' && !e.unknown);
   const offline = createAgentChannel({ target: DEFAULT_ESCALATION_TARGET, open: async () => { throw new Error('route failed'); } });
   await assert.rejects(offline(notice()), (e: unknown) => e instanceof AgentChannelError && e.agentFailure === 'send-failed' && !e.unknown);
@@ -175,9 +204,14 @@ test('引擎：发送报错（结果未知）时不重发，审计记 delivery-u
 });
 
 /** 运行时：paseo-agent 通道，网页提问经真实投递流程发给假宿主上的幕僚长会话。 */
-async function runtimeFixture(options: { chief: boolean; objects?: { newProjects?: boolean; newWorkspaces?: boolean } }) {
+async function runtimeFixture(options: { chief: boolean; duplicate?: boolean; objects?: { newProjects?: boolean; newWorkspaces?: boolean } }) {
   const dir = await mkdtemp(join(tmpdir(), 'esc-chief-'));
   const sent: Array<{ agentId: string; text: string; options: unknown }> = [];
+  const warnings: string[] = [];
+  const targetAlerts = new EscalationTargetAlerts(join(dir, 'target-alerts.json'), line => warnings.push(line));
+  const chief = { id: 'chief-1', title: '幕僚长', workspaceId: 'w-chief', labels: { role: 'coordinator' }, createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', archivedAt: null };
+  const previous = { ...chief, id: 'chief-old', createdAt: '2026-11-30T00:00:00.000Z', updatedAt: '2026-12-03T00:00:00.000Z', archivedAt: null as string | null };
+  const candidates = options.chief ? options.duplicate ? [previous, chief] : [chief] : [];
   const subscription = { subscribe: () => () => {}, release: async () => {} };
   const page = { hasMore: false, nextCursor: null };
   type WorkspaceUpdate = { type: 'workspace_update'; payload: { kind: 'upsert'; workspace: { id: string; name: string; workspaceDirectory: string } } };
@@ -196,15 +230,15 @@ async function runtimeFixture(options: { chief: boolean; objects?: { newProjects
     },
     agents: {
       list: async (input?: { filter?: { labels?: Record<string, string> } }) => ({
-        entries: options.chief && input?.filter?.labels?.role === 'coordinator' ? [{ agent: { id: 'chief-1', title: '幕僚长', workspaceId: 'w-chief', labels: { role: 'coordinator' }, updatedAt: '2026-12-02T00:00:00.000Z' } }] : [],
+        entries: input?.filter?.labels?.role === 'coordinator' ? candidates.filter(agent => !agent.archivedAt).map(agent => ({ agent })) : [],
         subscription, pageInfo: page,
       }),
-      ref: (id: string) => ({ refresh: async () => null, current: () => null, send: async (text: string, opts: unknown) => { sent.push({ agentId: id, text, options: opts }); } }),
+      ref: (id: string) => ({ refresh: async () => ({ agent: candidates.find(agent => agent.id === id) }), current: () => null, send: async (text: string, opts: unknown) => { sent.push({ agentId: id, text, options: opts }); } }),
     },
   };
   const settings = { enabled: true, timezone: 'Asia/Singapore', immediate: [{ days: 'daily' as const, from: '00:00', to: '23:59' }], delayMinutes: 0 };
   const runtime = new EscalationRuntime({
-    directory: dir, machineName: 'macbook',
+    directory: dir, targetAlerts, machineName: 'macbook',
     section: EscalationSectionSchema.parse({ timezone: settings.timezone, immediate: settings.immediate, delayMinutes: 0, newObjects: !!options.objects, ...options.objects, quotaAlerts: { enabled: false }, channel: 'paseo-agent', target: DEFAULT_ESCALATION_TARGET }),
     settings: { read: () => settings, update: (patch: Partial<typeof settings>) => Object.assign(settings, patch), error: () => null } as never,
     server: { addHook: () => () => {} } as never,
@@ -221,7 +255,7 @@ async function runtimeFixture(options: { chief: boolean; objects?: { newProjects
   } as never);
   const settle = () => new Promise(r => setTimeout(r, 120));
   return {
-    runtime, sent, ask, settle,
+    runtime, sent, ask, settle, warnings, previous,
     createWorkspace: () => workspaceUpdate?.({ type: 'workspace_update', payload: { kind: 'upsert', workspace: { id: 'w-new', name: '重复工作区', workspaceDirectory: '/tmp/x' } } }),
     createProject: () => projectUpdate?.({ kind: 'upsert', project: { projectId: 'project-1', projectDisplayName: '示例项目', projectRootPath: '/tmp/project' } }),
     done: async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); },
@@ -339,6 +373,39 @@ test('快照：paseo-agent 通道给出通道和解析到的幕僚长会话（�
     assert.equal(snapshot.target?.found, false);
     assert.equal(snapshot.target?.error, null, '只是没有匹配的会话，不是读取失败');
   } finally { await missing.done(); }
+});
+
+test('前任更新更晚时仍投给新任，同组只告警一次，前任归档后快照清除告警', async () => {
+  const f = await runtimeFixture({ chief: true, duplicate: true });
+  try {
+    const conflict = '幕僚长工作区有多个总协调候选（chief-1、chief-old）';
+    assert.equal((await f.runtime.snapshot()).error, conflict);
+    await f.runtime.testWebhook();
+    await f.runtime.testWebhook();
+    assert.deepEqual(f.sent.map(item => item.agentId), ['chief-1', 'chief-1']);
+    assert.deepEqual(f.warnings, [conflict]);
+    f.previous.archivedAt = '2026-12-03T00:00:00.000Z';
+    const after = await f.runtime.snapshot();
+    assert.equal(after.target?.agentId, 'chief-1');
+    assert.equal(after.error, null);
+    assert.deepEqual(f.warnings, [conflict]);
+  } finally { await f.done(); }
+});
+
+test('候选告警按编号集合跨重载去重，候选组变化时警告新的一组', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'esc-chief-alerts-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'target-alerts.json');
+  const warnings: string[] = [];
+  const tracker = new EscalationTargetAlerts(path, line => warnings.push(line));
+  tracker.observe(['old', 'new']);
+  tracker.observe(['new']);
+  assert.equal(tracker.alert(), null);
+  const reloaded = new EscalationTargetAlerts(path, line => warnings.push(line));
+  reloaded.observe(['new', 'old']);
+  assert.equal(warnings.length, 1);
+  reloaded.observe(['new', 'newer']);
+  assert.equal(warnings.length, 2);
 });
 
 test('测试通知：paseo-agent 通道排队发给幕僚长，摘要标明测试，不读 webhook 凭据', async () => {
