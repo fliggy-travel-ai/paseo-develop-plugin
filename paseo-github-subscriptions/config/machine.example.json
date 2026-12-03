@@ -11,6 +11,7 @@
     "providers.antigravity": false,
     "usage.providerQuotas": false,
     "dispatch.finalize": false,
+    "ops.finishLoop": true,
     "schedules.workspaces": true,
     "capacity.mainSessions": false
   },

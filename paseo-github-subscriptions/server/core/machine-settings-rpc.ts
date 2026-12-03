@@ -41,6 +41,7 @@ const MODULE_DEFS = [
   { id: 'providers.cloudSession', label: '云端会话', defaultEnabled: true },
   { id: 'github', label: 'GitHub 订阅', defaultEnabled: true },
   { id: 'todo.stalled', label: '停滞会话检查', defaultEnabled: true },
+  { id: 'ops.finishLoop', label: '完成通知空转', defaultEnabled: true },
 ] as const;
 
 interface PauseAllState {

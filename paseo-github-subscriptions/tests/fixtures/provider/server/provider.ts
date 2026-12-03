@@ -22,12 +22,13 @@ export function fixtureProvider(): ProviderRegistration {
         "session.persistence",
       ]);
       const listeners = new Set<(event: ProviderEvent) => void>();
-      const sessions = new Map<string, { turnId: string; cwd: string }>();
+      const sessions = new Map<string, { turnId: string; cwd: string; loopDelay?: number }>();
       const commandChecks = new Map<string, ReturnType<typeof setInterval>>();
+      const loopTimers = new Map<string, ReturnType<typeof setTimeout>>();
       const emit = (event: ProviderEvent) => {
         for (const listener of listeners) listener(event);
       };
-      const finish = (sessionId: string) => {
+      const finish = (sessionId: string, text = "验证事件已处理") => {
         const s = sessions.get(sessionId)!;
         emit({
           type: "timeline.item",
@@ -35,7 +36,7 @@ export function fixtureProvider(): ProviderRegistration {
           item: {
             id: randomUUID(),
             type: "assistant_message",
-            text: "验证事件已处理",
+            text,
           },
         });
         emit({
@@ -54,6 +55,7 @@ export function fixtureProvider(): ProviderRegistration {
         },
         async close() {
           for (const timer of commandChecks.values()) clearInterval(timer);
+          for (const timer of loopTimers.values()) clearTimeout(timer);
           listeners.clear();
           sessions.clear();
         },
@@ -114,8 +116,11 @@ export function fixtureProvider(): ProviderRegistration {
                     .map((p) => p.text)
                     .join("")
                 : prompt.input.name;
-            const { cwd } = sessions.get(sessionId)!;
-            sessions.set(sessionId, { turnId, cwd });
+            const previous = sessions.get(sessionId)!;
+            const seed = /^finish-loop:(\d+)\b/.exec(text);
+            const loopDelay = seed ? Number(seed[1]) : previous.loopDelay;
+            const { cwd } = previous;
+            sessions.set(sessionId, { turnId, cwd, loopDelay });
             emit({
               type: "timeline.item",
               sessionId,
@@ -133,6 +138,14 @@ export function fixtureProvider(): ProviderRegistration {
               result: { type: "turn", turnId },
             });
             emit({ type: "session.turn", sessionId, turnId, state: "started" });
+            if (loopDelay !== undefined && (seed || /<paseo-message [^>]*kind="agent-notification"[^>]*event="finished"/.test(text))) {
+              const timer = setTimeout(() => {
+                loopTimers.delete(sessionId);
+                finish(sessionId, "没有新进展");
+              }, loopDelay);
+              loopTimers.set(sessionId, timer);
+              return;
+            }
             if (text === "hold-short" || text === "hold-long") {
               const callId = randomUUID();
               const tool = (running: boolean) => emit({ type: "timeline.item", sessionId, item: {
@@ -245,6 +258,8 @@ export function fixtureProvider(): ProviderRegistration {
           if (input.type === "session.interrupt") {
             const running = commandChecks.get(input.sessionId);
             if (running) { clearInterval(running); commandChecks.delete(input.sessionId); }
+            const loopTimer = loopTimers.get(input.sessionId);
+            if (loopTimer) { clearTimeout(loopTimer); loopTimers.delete(input.sessionId); }
             emit({ type: "request.completed", requestId: input.requestId });
             return;
           }
