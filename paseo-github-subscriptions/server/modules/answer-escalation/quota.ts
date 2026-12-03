@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { randomUUID } from "node:crypto";
 import { readFile, rename, writeFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -262,7 +263,7 @@ export class QuotaAlerts {
   private schedule(delay: number) {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
-      void this.serial(() => this.scan())
+      void this.serial(() => measureTask('scan-quota-alerts', () => this.scan()))
         .catch(() => console.error("额度巡检失败，下个周期重试"))
         .finally(() => this.schedule(this.deps.pollMs || POLL_MS_DEFAULT));
     }, delay);

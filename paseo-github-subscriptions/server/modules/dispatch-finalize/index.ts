@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -94,7 +95,7 @@ export const dispatchFinalizeModule: Module = {
             const attempts = (retries.get(id)?.attempts ?? 0) + 1;
             const delay = [30_000, 120_000, 600_000][attempts - 1];
             retries.set(id, { attempts, next: Date.now() + (delay ?? 0) });
-            if (delay) { const timer = setTimeout(() => { if (!abort.signal.aborted) void run(id).catch(() => {}); }, delay); timer.unref?.(); abort.signal.addEventListener('abort', () => clearTimeout(timer), { once: true }); }
+            if (delay) { const timer = setTimeout(() => { if (!abort.signal.aborted) void measureTask('retry-finalization', () => run(id)).catch(() => {}); }, delay); timer.unref?.(); abort.signal.addEventListener('abort', () => clearTimeout(timer), { once: true }); }
           }
           await notifier?.send('main_finalized', { agentId: id, ...result }, `finalize:${id}:${issue}:${result.ok ? 'ok' : randomUUID()}`);
           return { ok: result.ok, reason: result.reason };
@@ -127,7 +128,7 @@ export const dispatchFinalizeModule: Module = {
       list.subscription.subscribe({ snapshot: ({ entries }) => { for (const { agent } of entries) observe(agent); }, update: message => { if (message.type === 'agent_update' && message.payload.kind === 'upsert') observe(message.payload.agent); } });
       await scan();
       if (abort.signal.aborted) throw Error('模块已停止');
-      const timer = setInterval(() => { void scan().catch(() => {}); }, 300_000); timer.unref?.();
+      const timer = setInterval(() => { void measureTask('scan-sessions', scan).catch(() => {}); }, 300_000); timer.unref?.();
       abort.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
       initializing = false; createdDuringStartup.clear();
       return run;
@@ -135,6 +136,6 @@ export const dispatchFinalizeModule: Module = {
     context.server.handle(dispatchFinalize, async ({ agentId }) => (await start)(agentId, true));
     const removeHook = context.server.addHook('agent.create.after', async e => { if (initializing) createdDuringStartup.add(e.agent.id); void start.then(run => run(e.agent.id, false, true)).catch(() => {}); });
     void start.catch(error => context.fail(error));
-    return async () => { removeHook(); abort.abort(); await start.catch(() => null); await subscription?.release(); await Promise.allSettled(running.values()); await baselineWrite; notifier?.stop(); };
+    return async () => { removeHook(); abort.abort(); await start.catch(() => null); await subscription?.release(); await Promise.allSettled(running.values()); await baselineWrite; await notifier?.stop(); };
   },
 };

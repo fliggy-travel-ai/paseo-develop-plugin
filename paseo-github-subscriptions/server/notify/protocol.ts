@@ -16,6 +16,7 @@ export type EventName =
   | 'main_migration_planned'
   | 'main_migrated'
   | 'lb_exception'
+  | 'host_compatibility'
   | 'test';
 export type Actor = 'user' | 'assistant' | 'automation';
 export interface AgentInfo {

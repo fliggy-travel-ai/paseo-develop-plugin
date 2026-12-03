@@ -1,3 +1,4 @@
+import { measureTask } from './core/call-timing.ts';
 import type { StalledHostTimings, StalledSnapshot } from '../shared/stalled.ts';
 import { isMainSession, lookupFrom, type AgentLookup, type WorkspaceRoles } from './core/session-roles.ts';
 
@@ -107,7 +108,7 @@ export class StalledRuntime {
         return;
       }
       if (!this.inflight) {
-        this.inflight = this.scan().finally(() => {
+        this.inflight = measureTask('scan-stalled-sessions', () => this.scan()).finally(() => {
           this.inflight = null;
         });
       }

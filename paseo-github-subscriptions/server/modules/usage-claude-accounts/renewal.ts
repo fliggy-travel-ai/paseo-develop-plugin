@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -105,7 +106,7 @@ export class RenewalService {
   private schedule(ms: number) {
     if (this.controller.signal.aborted || this.disabled) return;
     this.timer = setTimeout(() => {
-      void this.tick().finally(() => this.schedule(60_000));
+      void measureTask('renew-accounts', () => this.tick()).finally(() => this.schedule(60_000));
     }, ms);
     this.timer.unref?.();
   }

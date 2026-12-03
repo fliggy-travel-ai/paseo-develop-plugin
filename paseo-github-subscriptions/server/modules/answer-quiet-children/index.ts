@@ -33,6 +33,7 @@ async function listAgents(daemon: { ready(): Promise<{ client: { fetchAgents(opt
  */
 export const quietChildrenModule: Module<QuietSection> = {
   id: 'answer.quietChildren',
+  backgroundHooks: ['agent.permission.before', 'agent.permission.after', 'agent.turn.after'],
   label: '子会话免提醒',
   defaultEnabled: false,
   appliesTo: isMainInstance,

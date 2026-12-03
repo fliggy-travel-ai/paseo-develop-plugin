@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -199,7 +200,7 @@ export class ResumeService {
       }
     }
     if (this.stopped) return;
-    this.timer = setInterval(() => void this.tick(), 30_000);
+    this.timer = setInterval(() => void measureTask('resume-after-quota-reset', () => this.tick()), 30_000);
     this.timer.unref?.();
     await Promise.all([this.tick(), this.scanExisting()]);
   }

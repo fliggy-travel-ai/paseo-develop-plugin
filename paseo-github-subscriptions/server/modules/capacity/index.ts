@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -169,7 +170,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
       const publish = () => {
         if (stopped) return;
         if (current) { pending = true; return; }
-        current = (async () => {
+        current = measureTask('refresh-capacity', async () => {
           const data = await readSnapshot(true); const now = Date.now(); const next = signature(data.accounts, data.recommendedProvider);
           if (shouldPublish(state, next, now)) {
             await notifier!.send('capacity', {
@@ -182,7 +183,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
             await rename(`${statePath}.tmp`, statePath);
           }
           migrationWorker!.request();
-        })().catch(() => {}).finally(() => { current = null; if (pending && !stopped) { pending = false; publish(); } });
+        }).catch(() => {}).finally(() => { current = null; if (pending && !stopped) { pending = false; publish(); } });
       };
       const unsubscribe = onCapacityChange(publish);
       publish();
@@ -190,7 +191,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
       return () => { clearInterval(timer); unsubscribe(); };
     })();
     void start.catch(error => context.fail(error));
-    return async () => { stopped = true; abort.abort(); const stop = await start.catch(() => null); stop?.(); await current; await migrationWorker?.stop(); notifier?.stop(); };
+    return async () => { stopped = true; abort.abort(); const stop = await start.catch(() => null); stop?.(); await current; await migrationWorker?.stop(); await notifier?.stop(); };
   },
  };
 }

@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountQuota, applyQuotaLabels, DEFAULT_CLAUDE_SOURCES, type Quota, type Report } from "./labels.ts";
@@ -52,7 +53,7 @@ export class QuotaLabelService {
   private schedule(delay: number) {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
-      this.running = this.update()
+      this.running = measureTask('refresh-quota-labels', () => this.update())
         .catch((error) => console.warn("无法更新账号额度显示：", String(error)))
         .finally(() => { this.running = null; this.schedule(INTERVAL_MS); });
     }, delay);

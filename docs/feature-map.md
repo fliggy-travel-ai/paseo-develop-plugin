@@ -208,6 +208,21 @@
 - **配置**　主实例默认开。收件人使用 `escalation.target`，备用通道使用 `escalation.webhook`。在 `modules` 中设置 `"ops.finishLoop": false` 可关闭。
 - **范围**　0.18.2 检测并告警。0.19.0 可撤回严格匹配且仍在队列中的单条通知。跨主机的往返轮次需要两端可关联的证据，当前只检测同一主机上的会话对。
 
+## `ops.hostCompatibility` · 宿主 Paseo 兼容性
+
+- **功能**　各主机启动时和每小时读本机守护进程握手版本及插件日志。版本与构建 SDK 不同或出现协议校验失败时，经升级通知发一行告警。同一次版本观察跨重载去重。
+- **代码**　[模块](../paseo-github-subscriptions/server/modules/ops-host-compatibility/index.ts)。
+- **测试**　`retro-self-checks.test.ts`。
+- **真机**　逐台比对守护进程版本和升级通知。隔离环境覆盖版本不一致、版本一致但协议校验失败、重载去重和投递回执。
+- **配置**　主实例默认开。用 `modules.ops.hostCompatibility` 设置，通知沿用 `escalation`。
+
+## 模块状态 · 钩子与定时任务耗时
+
+- **功能**　钩子与定时任务执行超过 5 秒时写日志，`modules.status` 显示该模块最近一次慢调用。
+- **代码**　[计时](../paseo-github-subscriptions/server/core/call-timing.ts)、[模块框架](../paseo-github-subscriptions/server/core/modules.ts)。
+- **测试**　`retro-self-checks.test.ts`。
+- **真机**　用隔离夹具执行一次慢观测钩子和一次慢定时任务，核对 Paseo 能及时继续，日志与 `lastSlowCall` 一致。正常触发归档、工具权限和轮次事实回填，核对后台结果。
+
 ## `workspace.status` · 工作区徽标
 
 - **功能**　在 Paseo 侧栏显示活跃心跳、后台任务、GitHub 订阅和运行中的子会话数。
@@ -228,10 +243,10 @@
 
 ## `taskOverview.registry` · 任务概览登记
 
-- **功能**　在主会话工作区显示工单、依赖、会话和事件，可通过三个工具登记和查询。
+- **功能**　在主会话工作区显示工单、依赖、会话和事件，可通过三个工具登记和查询。每小时对缺标签或登记的候选主会话发一次提醒。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/task-overview-registry/index.ts)、[客户端](../paseo-github-subscriptions/client/task-overview/)。
-- **测试**　`task-overview-registry.test.ts`、`task-overview-events.test.ts`、`task-overview-ui.test.ts`。
-- **真机**　用带标签的主会话登记及更新测试工单，在右侧栏核对拓扑和事件，并验证子会话写入被拒。
+- **测试**　`task-overview-registry.test.ts`、`task-overview-events.test.ts`、`task-overview-ui.test.ts`。提醒覆盖在 `retro-self-checks.test.ts`。
+- **真机**　用带标签的主会话登记及更新测试工单，在右侧栏核对拓扑和事件，并验证子会话写入被拒。用标题含「主会话」和派发过子会话的未登记测试会话核对实收，下次巡检核对去重。
 - **配置**　默认开。区块 `taskOverview`。
 - **已知问题**　仅靠置顶识别的主会话无标题栏按钮。云端工具可用性待真机确认。
 

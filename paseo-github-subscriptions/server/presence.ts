@@ -1,3 +1,4 @@
+import { measureTask } from './core/call-timing.ts';
 import { mkdir, readFile } from 'node:fs/promises';
 import { isMissingRpcMethodError } from './core/rpc-errors.ts';
 import { join } from 'node:path';
@@ -276,7 +277,7 @@ export class PresenceRuntime {
     this.speechError = lastSpeech && !lastBatchPlayed && !lastSpeech.played && !lastSpeech.cancelled ? lastSpeech.detail ?? '上次语音未确认播放' : null;
     await this.persist(next => { for (const question of next.questions) if (question.state === 'submitted') { question.state = 'unknown'; question.reason = '插件重启，提交结果未确认；请在原会话检查'; } });
     await this.refresh();
-    if (!this.stopped) this.timer = setInterval(() => void this.refresh(), 5000);
+    if (!this.stopped) this.timer = setInterval(() => void measureTask('refresh-presence', () => this.refresh()), 5000);
   }
   snapshot(): PresenceSnapshot { return structuredClone({ settings: this.state.settings, localSpeechEnabled: this.localSpeechEnabled(), hasSpeechTarget: this.hasSpeechTarget, observation: this.observation, questions: this.state.questions, speech: this.state.speech, hostName: this.hostList[0]?.name || hostname(), hosts: this.hostList, error: [this.error, this.speechError].filter(Boolean).join('；') || null }); }
   async configureLocalSpeech(enabled: boolean): Promise<PresenceSnapshot> {

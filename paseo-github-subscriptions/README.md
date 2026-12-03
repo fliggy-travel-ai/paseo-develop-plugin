@@ -20,6 +20,8 @@ Provider 额度查询工具模块（`providers.quotaTool`）默认启用，通�
 
 实现使用 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol` 的 0.19.0 版本。最低宿主版本为 Paseo 0.18.2，支持与 0.19.0 混跑。GitHub 订阅使用 0.18.2 起支持的无发信会话排队。Antigravity 多账号模块复用 Paseo 内置 Provider 的 ACP 实现。Paseo 0.19.0 的 CLI 和守护进程要求 Node.js 22.16.0 或更新版本。
 
+主实例的 `ops.hostCompatibility` 在加载时和每小时检查本机守护进程的握手版本，比较构建使用的 SDK 版本，并检查当前加载期间插件日志中的协议校验失败。升级通知包含来源主机、前后宿主版本和 SDK 版本。第一次观测以 SDK 为版本基准。状态和待投递通知保存在 `host-compatibility/`，同一次版本观察跨重载只生成一条告警。通过 `escalation` 投递，可用 `modules.ops.hostCompatibility` 关闭巡检。
+
 控制台通过共用 store 每五秒读取一次 snapshot RPC。胶囊和侧边栏共用刷新，不要求用户打开插件页面。客户端使用 React Native 原语；TypeScript 不引入 DOM 库。
 
 ### 安装与更新
@@ -95,6 +97,7 @@ node scripts/configure-provider-defaults.mjs
 服务端入口 `index.server.ts` 只做组装：读机器配置，建共享守护进程连接和服务，注册模块。
 
 - **模块**：`server/modules/<名称>/index.ts` 导出一个 `Module`，加到 `server/modules/index.ts` 的 `MODULES`。每个模块的注册单独捕获错误，失败只停这个模块；处理函数、钩子和 Provider 回调在模块的异步上下文中运行。进程级 `unhandledRejection` 和 `uncaughtException` 按模块记录，不让插件进程退出。RPC `modules.status` 返回每个模块的状态（运行、关闭、出错和原因）。
+- **慢调用**。钩子和定时任务超过 5 秒时写一行日志，`modules.status` 的 `lastSlowCall` 返回类型、名称、耗时和时间。本次加载尚无慢调用时省略该字段。会话归档清理、权限扫描、轮次事实补读、升级通知和子会话事件转发的钩子先回 IPC 回执，随后执行原工作。新建会话的额度判定最多等 3 秒，按已有的额度未知规则处理。会话打开时的任务概览工具注入最多等 2 秒。Paseo 0.18.2 和 0.19.0 的 IPC 超时均由守护进程设为 30 秒。
 - **共享连接**：`server/core/daemon.ts` 的 `SharedDaemon`，用法 `const { paseo, client } = await context.services.daemon.ready()`。守护进程启动初期 `paseo.pid` 没有监听地址，连接最多等 60 秒；失败后下次调用重试。不要在模块中另开本机连接。
 - **机器配置**：`~/.paseo/github-subscriptions/machine.json`（可用环境变量 `PASEO_GHSUB_MACHINE_CONFIG` 指定），样例见 `config/machine.example.json`。同步读取。`modules` 写模块开关；其他键是各模块登记的区块（模块定义中的 `config: { section, spec: { schema, fallback } }`）。一个区块不合法只停用依赖它的模块。没有文件时全部用默认值，默认值等于整合前的行为。
 - **两个实例**：角色由 `shared/instance.ts` 决定。仓库中为 `null`（兼容模式：按 main 处理并保留云端会话）。部署脚本在部署目录中写入 `'main'` 或 `'provider'`：
