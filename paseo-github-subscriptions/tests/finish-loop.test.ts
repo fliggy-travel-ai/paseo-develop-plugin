@@ -111,7 +111,7 @@ for (const entry of cases) {
     const savedEnv = [process.env[urlEnv], process.env[authEnv]];
     webhook.listen(0, '127.0.0.1');
     await once(webhook, 'listening');
-    process.env[urlEnv] = `http://127.0.0.1:${(webhook.address() as { port: number }).port}`;
+    process.env[urlEnv] = `http://127.0.0.1:${(webhook.address() as { port: number }).port}`; // scan-allow 回环测试服务
     process.env[authEnv] = 'X-Fixture-Auth: fixture';
     t.after(async () => {
       for (const [index, key] of [urlEnv, authEnv].entries()) {
