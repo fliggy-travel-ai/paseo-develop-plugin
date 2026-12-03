@@ -26,6 +26,6 @@ node --experimental-strip-types tests/daemon-finish-loop.ts candidate
 
 基线用真实 MCP 双向发送带完成订阅的测试消息并记录两端回执。达到 12 条回执或计时上限后结束观察。候选组在新的隔离守护进程重复调用并读回模块状态、告警及撤回结果。0.19.0 候选组可加 `--require-withdrawal` 要求实际撤回，并验证双方持续空闲 60 秒。两组均验证双向显式关闭订阅时消息送达且无完成回执。原生调度次序不同可能自然收敛，记录实际回执和撤回结果。定向测试覆盖完整确认、单次告警、反向撤回和混合队列保护。
 
-用 `node --experimental-strip-types tests/daemon-archived-notifications.ts` 在隔离宿主复核队列能力、归档接口回执和归档前后的原生通知。可用 `PASEO_TEST_CLI` 指定其他版本的官方二进制。
+用 `node --experimental-strip-types tests/daemon-archived-notifications.ts` 在隔离宿主复核两条路径。0.19.0 先从活动收件人队列读到真实的完成和权限通知编号，再归档收件人并核对这两个编号的撤回回执。0.18.2 只在临时插件副本给一条宿主时间线注入归档字段，使用原生完成和权限通知验证真机投递和重载去重。可用 `PASEO_TEST_CLI` 指定其他版本的官方二进制。
 
 部署后按[双机验证技能](../../.agents/skills/plugin-verification/SKILL.md)核对提交、模块状态、告警送达和开关读回。
