@@ -89,6 +89,13 @@ test('只读目标账户，新快照的账号错误覆盖历史额度，付费�
   assert.equal(rated?.allocationHint, 'unknown');
 });
 
+test('Antigravity 内置额度未刷新时仍使用现有多账号报告，否则按未知处理', () => {
+  const manual = usage('antigravity', 'default', { status: 'not_fetched' });
+  const automatic = usage('antigravity-multi', 'antigravity', available(window(50)));
+  assert.equal(quotaFromReports([manual], 'antigravity', 'antigravity', undefined, 0), undefined);
+  assert.equal(quotaUsable(quotaFromReports([manual, automatic], 'antigravity', 'antigravity', undefined, 0), 10), true);
+});
+
 test('代理只查本机、不跟随重定向，按代理账户池评估且不上溯低额度阈值', async () => {
   const signal = new AbortController().signal;
   assert.equal(proxyQuotaUrl('codex', { OPENAI_BASE_URL: 'http://127.0.0.1:4040/path/v1' }, '/unused'), 'http://127.0.0.1:4040/path/v1/magpie/quotas');

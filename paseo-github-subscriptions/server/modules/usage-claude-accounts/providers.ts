@@ -119,7 +119,9 @@ export async function discoverAccounts(
   if (scope.kind === "session") {
     const providerEnv = providers.get(scope.provider);
     if (scope.provider === "claude" || providerEnv) {
-      scopes.push({ ...scope, provider: "claude", env: { ...providerEnv, ...scope.env } });
+      // 已配置的独立目录确定登录位置。保留真实会话的环境，由上游检查 API 登录覆盖。
+      const { launch, ...session } = scope;
+      scopes.push({ ...session, ...(!providerEnv && launch ? { launch } : {}), provider: "claude", env: { ...providerEnv, ...scope.env } });
     } else if (deps.includeDefault) {
       scopes.push(scope);
     }

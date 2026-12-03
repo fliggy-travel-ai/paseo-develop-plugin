@@ -8,10 +8,10 @@
 npm run test:daemon
 ```
 
-macOS CLI 不在 PATH 时可为本条命令加入应用内置 CLI 路径：
+脚本默认使用 Mac 上的 Paseo.app。用其他版本的守护进程做兼容验证时，指定对应 CLI：
 
 ```sh
-PATH="/Applications/Paseo.app/Contents/Resources/bin:$PATH" npm run test:daemon
+PASEO_TEST_CLI=/path/to/paseo npm run test:daemon
 ```
 
 脚本建立临时 PASEO_HOME，选择独立端口，并清理环境变量。插件与固定事件提供方只安装到临时守护进程。网络替身把 `api.github.com` 转到本机夹具服务，其他主机一律拒绝。测试结束后只停止自建守护进程，并删除临时目录。

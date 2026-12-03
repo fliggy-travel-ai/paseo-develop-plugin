@@ -11,7 +11,8 @@ const vendorRoot = fileURLToPath(new URL('../server/vendor', import.meta.url));
 test('Paseo 自带文件的副本都存在，目录名带版本和自带插件名', () => {
   for (const vendor of paseoVendors) {
     assert.match(paseoVendorDirectory(vendorRoot, vendor), /server\/vendor\/paseo-\d+\.\d+\.\d+\/[a-z-]+$/);
-    assert.deepEqual(comparePaseoVendor(vendorRoot, vendor, fileURLToPath(new URL('../server/vendor/paseo-0.15.0/claude-usage-source', import.meta.url))), []);
+    const copy = paseoVendorDirectory(vendorRoot, vendor);
+    assert.deepEqual(comparePaseoVendor(vendorRoot, vendor, copy), []);
   }
 });
 

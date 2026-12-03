@@ -18,9 +18,9 @@
 
 Provider 额度查询工具模块（`providers.quotaTool`）默认启用，通过 `agent.open.before` 向会话注入只读 MCP 工具 `provider_quotas`，并注册只读 RPC `providers.quotas.local` 与 `providers.quotas.fleet`。调用方无需指定主机，也不提供 `minRemainingPct` 参数（共享窗口低于 `1%` 判为 `blocked`，`1%` 及以上判为 `ok`）：工具并行采集本机与所有已配对在线主机的 Provider 额度、magpie 代理上游池及运行中会话数，离线或查询失败的主机显式报错；所有账号按不透明哈希键 `accountKey`（不含明文邮箱或凭据，身份无法确认时按主机隔离）跨主机去重。默认隐藏不可用/已耗尽账号与同一账号下的不可用主机条目（传 `includeUnavailable: true` 可查看全部）。输出格式、参数和额度来源见 [Provider 额度查询](docs/provider-quotas.md)。在 `machine.json` 的 `modules` 中设置 `"providers.quotaTool": false` 可关闭。
 
-实现使用 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol` 的 0.18.2 版本。最低宿主版本为 Paseo 0.18.2，GitHub 订阅需要该版本支持插件无发信会话时显式排队。Antigravity 多账号模块复用 Paseo 内置 Provider 的 ACP 实现。
+实现使用 `@getpaseo/plugin`、`@getpaseo/client`、`@getpaseo/protocol` 的 0.19.0 版本。最低宿主版本为 Paseo 0.18.2，支持与 0.19.0 混跑。GitHub 订阅使用 0.18.2 起支持的无发信会话排队。Antigravity 多账号模块复用 Paseo 内置 Provider 的 ACP 实现。Paseo 0.19.0 的 CLI 和守护进程要求 Node.js 22.16.0 或更新版本。
 
-核对过的 npm 0.15.0–0.15.3 未提供在线文档所示的 subscription API。因此客户端通过一个共用 store 每五秒读取一次 snapshot RPC。胶囊和侧边栏共用刷新，不要求用户打开插件页面。客户端使用 React Native 原语；TypeScript 不引入 DOM 库。
+控制台通过共用 store 每五秒读取一次 snapshot RPC。胶囊和侧边栏共用刷新，不要求用户打开插件页面。客户端使用 React Native 原语；TypeScript 不引入 DOM 库。
 
 ### 安装与更新
 
@@ -202,6 +202,8 @@ npm run test:daemon
 ```
 
 `check` 包含类型检查与单元测试。`check:paseo` 先核对 `@getpaseo/*` 依赖已按声明的版本安装，缺失或版本不符时直接报错并提示先运行 `npm ci --ignore-scripts`，不再继续构建。隔离联调用临时 PASEO_HOME、独立端口、固定提供方与网络夹具；没有真实模型调用，没有真实 GitHub 请求。测试结束只停止自建守护进程，并删除临时目录。联调最后一行打印通过项数和失败项数；有失败项时退出码为 1。联调在第一个失败项停止，这时后面的检查没有执行，不计入两个数字。
+
+在同时运行多个会话的 Mac 上，可以用 `PASEO_TEST_CONCURRENCY=3 npm run check` 限制单测并发。
 
 提交保留检查汇总、复现脚本和必要实测记录。下表中的 daemon 原始报告、日志及界面 `out/` 均为本地输出，不随源码提交；可按复现说明重新生成。
 

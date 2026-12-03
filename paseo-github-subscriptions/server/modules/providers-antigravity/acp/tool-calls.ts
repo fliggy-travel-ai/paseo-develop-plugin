@@ -1,11 +1,11 @@
-// 复制自 Paseo 0.18.2 内置插件 antigravity-provider/server/tool-calls.ts（应用包
+// 复制自 Paseo 0.19.0 内置插件 antigravity-provider/server/tool-calls.ts（应用包
 // /Applications/Paseo.app/Contents/Resources/builtin-plugins/antigravity-provider/）。
 // 与源文件逐行一致，只有两处差别：导入路径按本插件惯例加 .ts 后缀；本注释头。
 // 同步时以源文件为准重抄，再改导入路径。
 
-import type { AcpToolCallSnapshot, AcpTransformer } from '@getpaseo/plugin/server/acp';
-import type { ProviderToolCallDetail } from '@getpaseo/plugin/server/provider';
-import { z } from 'zod';
+import type { AcpToolCallSnapshot, AcpTransformer } from "@getpaseo/plugin/server/acp";
+import type { ProviderToolCallDetail } from "@getpaseo/plugin/server/provider";
+import { z } from "zod";
 
 const shellInput = z.object({ CommandLine: z.string() });
 const shellOutput = z.object({
@@ -20,8 +20,8 @@ const fileRead = z.object({
 const fileWrite = z.object({ Path: z.string(), Content: z.string().optional() });
 const webSearch = z.object({ query: z.string() });
 
-export const mapToolCall: NonNullable<AcpTransformer['toolCall']> = (call, context) => {
-  if (call.name?.startsWith('mcp_')) {
+export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {
+  if (call.name?.startsWith("mcp_")) {
     return mapMcpCall(call, call.name, context.mcpServerNames ?? []);
   }
   const detail = mapNativeDetail(call);
@@ -30,35 +30,35 @@ export const mapToolCall: NonNullable<AcpTransformer['toolCall']> = (call, conte
 
 function mapNativeDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
   switch (call.name) {
-    case 'run_command': {
+    case "run_command": {
       const input = shellInput.safeParse(call.input).data;
       if (!input) break;
       const output = shellOutput.safeParse(call.output).data;
       return {
-        type: 'shell',
+        type: "shell",
         command: input.CommandLine,
         output: output?.output,
         exitCode: output?.exit_code,
       };
     }
-    case 'write_file': {
+    case "write_file": {
       const input = fileWrite.safeParse(call.input).data;
-      if (input) return { type: 'write', filePath: input.Path, content: input.Content };
+      if (input) return { type: "write", filePath: input.Path, content: input.Content };
       break;
     }
-    case 'search_web': {
+    case "search_web": {
       const input = webSearch.safeParse(call.input).data;
-      if (input) return { type: 'search', toolName: 'web_search', query: input.query };
+      if (input) return { type: "search", toolName: "web_search", query: input.query };
       break;
     }
   }
-  if (call.kind !== 'read') return undefined;
+  if (call.kind !== "read") return undefined;
   const input = fileRead.safeParse(call.input).data;
   const filePath = call.locations[0] ?? input?.Path;
   if (!filePath) return undefined;
   const { StartLine: offset, EndLine: end } = input ?? {};
   return {
-    type: 'read',
+    type: "read",
     filePath,
     offset,
     limit:
@@ -71,21 +71,21 @@ function mapMcpCall(
   wireName: string,
   serverNames: readonly string[],
 ): AcpToolCallSnapshot {
-  const qualifiedName = wireName.slice('mcp_'.length);
+  const qualifiedName = wireName.slice("mcp_".length);
   // The wire uses the same separator inside names and between the server and tool.
   // Paseo's own server can also appear when replaying with MCP disabled.
-  const matchingServers = [...new Set([...serverNames, 'paseo'])].filter((name) =>
+  const matchingServers = [...new Set([...serverNames, "paseo"])].filter((name) =>
     qualifiedName.startsWith(`${name}_`),
   );
   const server = matchingServers.length === 1 ? matchingServers[0] : undefined;
   let input = call.input;
-  if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
     const { toolSummary: _summary, ...args } = input;
     input = args;
   }
   return {
     ...call,
     name: server ? `${server}.${qualifiedName.slice(server.length + 1)}` : wireName,
-    detail: { type: 'unknown', input, output: call.output },
+    detail: { type: "unknown", input, output: call.output },
   };
 }

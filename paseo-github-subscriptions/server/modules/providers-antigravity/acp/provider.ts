@@ -1,4 +1,4 @@
-// 复制自 Paseo 0.18.2 内置插件 antigravity-provider/server/provider.ts（应用包
+// 复制自 Paseo 0.19.0 内置插件 antigravity-provider/server/provider.ts（应用包
 // /Applications/Paseo.app/Contents/Resources/builtin-plugins/antigravity-provider/）。
 // 与源文件的差别（同步时以源文件为准重抄，再重做这些差别）：
 // - 导入路径按本插件惯例加 .ts 后缀；
@@ -26,6 +26,14 @@ const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
 
+// agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
+// ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
+// without the leading newline it only counts when it is the whole message, so quotes stay replies.
+const trailingExecutorError =
+  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+)\n$/;
+const standaloneExecutorError =
+  /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
+
 // agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
   "goal",
@@ -44,6 +52,13 @@ export const antigravityTransformer: AcpTransformer = {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
+    const match =
+      trailingExecutorError.exec(lastAssistantMessage) ??
+      standaloneExecutorError.exec(lastAssistantMessage);
+    return match ? { state: "failed", error: { message: match[1] } } : null;
+  },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     const saved = legacySession.safeParse(persistence);
@@ -178,7 +193,13 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
     : "SSH session: no\nSign-in: can differ from agy over SSH";
 }
 
-/** 账号参数：内置版写死的 id/label/command 改为由调用方传入。 */
+// agy 1.5.21 relays a subagent's or workflow worker's approval-gated tool calls onto the parent
+// session as `<child-session-uuid>:<call-id>`, and leaves them out of session/load. The parent's
+// own calls are `call_<id>`. https://github.com/getpaseo/paseo/issues/11541
+const relayedSubagentToolCallId =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
+
+/** 账号参数：使用调用方配置的 id、名称与命令。 */
 export interface AntigravityAcpAccount {
   readonly id: string;
   readonly label: string;
@@ -199,6 +220,7 @@ export function createAntigravityAcpProvider(account: AntigravityAcpAccount): Pr
       perModelThinkingOptions: true,
       waitForInitialCommands: true,
       loadReplayQuietPeriodMs: 200,
+      includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
         keepsTurnOpen(toolCall) {

@@ -4,7 +4,7 @@ import { accountQuota, applyQuotaLabels, DEFAULT_CLAUDE_SOURCES, type Quota, typ
 import { paseoHome } from "./providers.ts";
 import { providerEnvs } from './account-map.ts';
 import { cli } from "./resume.ts";
-import type { discover } from "../../vendor/paseo-0.15.0/claude-usage-source/server/usage.ts";
+import type { discover } from "../../vendor/paseo-0.19.0/claude-usage-source/server/usage.ts";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
 const INTERVAL_MS = 60_000;

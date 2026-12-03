@@ -21,7 +21,7 @@ import { bundledClaudeUsageInstalled, discoverAccounts, isClaudeProvider } from 
 import { QuotaLabelService } from './quota-labels.ts';
 import { canResumeAgent, cli, ResumeService, timelineMessageText } from './resume.ts';
 
-const ICON = 'server/vendor/paseo-0.15.0/claude-usage-source/icon.svg';
+const ICON = 'server/vendor/paseo-0.19.0/claude-usage-source/icon.svg';
 
 const emptySnapshot = (error: string): rpc.ClaudeAccountsSnapshot => ({
   enabled: false, accounts: [], quotaName: { enabled: false, lowestRemainingPct: null, autoResumeDefault: false, hiddenBuiltinSources: [] }, error,

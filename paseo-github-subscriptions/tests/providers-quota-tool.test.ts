@@ -148,6 +148,7 @@ test('collectLocalQuotas：过滤未安装内置项与 cloud-session、保留 19
         'claude-expired': { extends: 'claude', env: { CLAUDE_CONFIG_DIR: join(home, '.claude-expired') } },
         'codex-proxy': { extends: 'codex', env: { OPENAI_BASE_URL: 'http://127.0.0.1:18080/v1' } },
         'custom-down': { enabled: true, command: ['custom-cli'] },
+        grok: {},
       },
     },
   }));
@@ -161,6 +162,7 @@ test('collectLocalQuotas：过滤未安装内置项与 cloud-session、保留 19
           { provider: 'claude-expired', label: 'Claude Expired', enabled: true, status: 'available' },
           { provider: 'codex-proxy', label: 'Codex Proxy', enabled: true, status: 'available' },
           { provider: 'custom-down', label: 'Custom Down', enabled: true, status: 'unavailable' },
+          { provider: 'grok', label: 'Grok', enabled: true, status: 'available' },
           { provider: 'copilot', label: 'Copilot', enabled: true, status: 'unavailable' },
           { provider: 'cloud-session', label: '云端会话', enabled: true, status: 'available' },
         ],
@@ -183,6 +185,7 @@ test('collectLocalQuotas：过滤未安装内置项与 cloud-session、保留 19
               details: [],
             },
           }),
+          usageEntry({ id: 'grok:manual', sourceId: 'grok', report: { status: 'not_fetched' } }),
         ],
       } as unknown as Awaited<ReturnType<LocalQuotaClient['listUsageReports']>>;
     },
@@ -215,7 +218,7 @@ test('collectLocalQuotas：过滤未安装内置项与 cloud-session、保留 19
   });
 
   const ids = result.providers.map(p => p.providerId);
-  assert.deepEqual(ids, ['antigravity', 'antigravity-2', 'claude-expired', 'codex-proxy', 'custom-down']);
+  assert.deepEqual(ids, ['antigravity', 'antigravity-2', 'claude-expired', 'codex-proxy', 'custom-down', 'grok']);
 
   const agy = result.providers.find(p => p.providerId === 'antigravity')!;
   assert.equal(agy.runningSessions, 2);
@@ -231,6 +234,12 @@ test('collectLocalQuotas：过滤未安装内置项与 cloud-session、保留 19
   assert.equal(proxied.quotaGateExcluded, true);
   assert.equal(proxied.upstream?.accounts.length, 1);
   assert.equal(proxied.upstream?.accounts[0]?.windows[0]?.remainingPct, 75);
+
+  const manual = result.providers.find(p => p.providerId === 'grok')!;
+  assert.equal(manual.quotaStatus, 'unknown');
+  assert.equal(manual.sourceId, 'grok');
+  assert.deepEqual(manual.windows, []);
+  assert.equal(manual.error, null);
 }));
 
 test('collectLocalQuotas：会话查询失败时 runningSessions 为 null 且返回 sessionsError，不误报 0', () => withTempHome(async ({ paseoHome }) => {

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { UsageAccount, UsageReport } from "@getpaseo/plugin/server/usage";
-import type { UsageInput } from "../../vendor/paseo-0.15.0/claude-usage-source/shared/input.ts";
+import type { UsageInput } from "../../vendor/paseo-0.19.0/claude-usage-source/shared/input.ts";
 
 type Available = Extract<UsageReport, { status: "available" }>;
 export type Identity = { key: string; label?: string };

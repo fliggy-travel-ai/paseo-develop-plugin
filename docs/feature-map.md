@@ -15,7 +15,7 @@
 
 ## `providers.antigravity` · Antigravity 多账号
 
-- **功能**　按隔离账号注册 Antigravity Provider，并显示可用模型与额度。
+- **功能**　按隔离账号注册 Antigravity Provider，并显示可用模型与额度。ACP 同步 Paseo 0.19.0 的工具转发与失败识别。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/providers-antigravity/index.ts)。
 - **测试**　`antigravity-provider.test.ts`、`provider-config.test.ts`。
 - **真机**　对每个启用账号运行 `paseo provider diagnostic <providerId> --json`，核对命令、模型和新会话初始化。
@@ -119,7 +119,7 @@
 - **测试**　`provider-quotas.test.ts`、`provider-quotas-usage.test.ts`。
 - **真机**　每台主机逐个对账 `paseo provider ls --json` 与 `paseo usage ls --refresh --json`，检查隔离账号各自的结果。
 - **配置**　默认关。区块 `providerQuotas`，用 `sources` 选来源。
-- **已知问题**　来源覆盖依赖实际 Paseo 版本和登录状态。升级时双向核对内置来源。
+- **已知问题**　Paseo 0.19.0 的默认 Antigravity 额度源需要显式刷新。启用多账号来源时，由它继续采集默认和隔离账号。
 
 ## `providers.quotaGate` · 新建会话额度检查
 
@@ -204,7 +204,7 @@
 
 ## `taskOverview.sessions` · 任务概览会话事实
 
-- **功能**　为主会话侧栏提供子会话状态、待办和上下文数据。
+- **功能**　为主会话侧栏提供子会话状态、待办和上下文数据。收到时间线回退事件后，重新读取剩余时间线。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/task-overview-sessions/index.ts)。
 - **测试**　`task-overview-sessions.test.ts`。
 - **真机**　用 `task_overview_get` 比对不同主机的子会话与 Paseo 会话状态、待办和上下文。

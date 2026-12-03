@@ -18,6 +18,15 @@ import { createAntigravityProvider, ensureAcpCommand } from '../server/modules/p
 import { antigravityTransformer } from '../server/modules/providers-antigravity/acp/provider.ts';
 import type { Services } from '../server/modules/types.ts';
 
+test('ACP 把执行器错误回报为失败，并保留普通正文', () => {
+  const turnEnd = antigravityTransformer.turnEnd!;
+  const context = { stopReason: 'end_turn', lastAssistantMessage: '已开始。\n⚠ agent executor error: unavailable\n' };
+  assert.deepEqual(turnEnd(context as Parameters<typeof turnEnd>[0]), {
+    state: 'failed', error: { message: 'agent executor error: unavailable' },
+  });
+  assert.equal(turnEnd({ ...context, lastAssistantMessage: '正文引用 agent executor error: unavailable' } as Parameters<typeof turnEnd>[0]), null);
+});
+
 function createFakeEnv(options: {
   machineJson?: Record<string, unknown>;
   paseoConfigJson?: Record<string, unknown>;

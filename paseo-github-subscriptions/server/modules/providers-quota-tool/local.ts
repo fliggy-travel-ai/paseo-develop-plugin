@@ -307,7 +307,7 @@ export async function collectLocalQuotas(input: CollectLocalQuotasInput): Promis
       report: matched,
     });
 
-    if (!matched) {
+    if (!matched || matched.report.status === 'not_fetched') {
       return {
         providerId,
         kind: resolvedKind,
@@ -315,7 +315,7 @@ export async function collectLocalQuotas(input: CollectLocalQuotasInput): Promis
         planLabel: null,
         status: entry.status,
         quotaStatus: usageResult.error ? 'error' : 'unknown',
-        sourceId: null,
+        sourceId: matched?.sourceId ?? null,
         fetchedAt: null,
         windows: [],
         balances: [],

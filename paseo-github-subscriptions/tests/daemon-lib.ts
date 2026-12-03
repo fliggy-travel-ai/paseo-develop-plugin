@@ -12,7 +12,7 @@ import { createFixture, newWorld, repository, type Fixture } from './github-fixt
 
 const exec = promisify(execFile);
 
-export const PASEO_CLI = '/Applications/Paseo.app/Contents/Resources/bin/paseo';
+export const PASEO_CLI = process.env.PASEO_TEST_CLI ?? '/Applications/Paseo.app/Contents/Resources/bin/paseo';
 export const PLUGIN_ID = 'github-subscriptions';
 export const TEST_TOKEN = 'ghp_daemonintegrationtesttoken0000000000';
 export const TEMP_PREFIX = 'ghsub-daemon-it-';

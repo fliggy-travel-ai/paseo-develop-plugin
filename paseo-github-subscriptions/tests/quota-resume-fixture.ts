@@ -40,17 +40,17 @@ export async function fixture(t: TestContext) {
   setLastMessage("You've hit your 5-hour limit · resets 1pm (UTC)");
   setSnapshot("initial");
   setReset(resetAt);
-  writeFileSync(cli, `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-const command = process.argv[2];
-fs.appendFileSync(path.join(__dirname, "calls"), command + "\\n");
-if (command === "usage") console.log(fs.readFileSync(path.join(__dirname, "usage.json"), "utf8"));
-else if (command === "inspect") console.log(fs.readFileSync(path.join(__dirname, "snapshot.json"), "utf8"));
-else if (command === "ls") console.log("[]");
-else if (command === "logs") console.log(fs.readFileSync(path.join(__dirname, "logs.json"), "utf8"));
-else if (command === "send") console.log("{}");
-else process.exit(1);
+  // 夹具只读写本地文本。避免全量测试并发时，每次假调用都等待启动 Node。
+  writeFileSync(cli, `#!/bin/sh
+directory="\${0%/*}"
+printf '%s\\n' "$1" >> "$directory/calls"
+case "$1" in
+  usage|logs) cat "$directory/$1.json" ;;
+  inspect) cat "$directory/snapshot.json" ;;
+  ls) printf '%s\\n' '[]' ;;
+  send) printf '%s\\n' '{}' ;;
+  *) exit 1 ;;
+esac
 `, { mode: 0o755 });
   type Handler = (event: unknown, context?: unknown) => Promise<unknown>;
   const events = new Map<string, Handler>();

@@ -103,7 +103,8 @@ test("基础 Claude Provider 按会话环境读取独立用户账号，并应用
 test("会话环境优先于已变更的 Provider 配置，且只发现一次", async () => {
   const scopes: unknown[] = [];
   const env = { HOME: "/u", CLAUDE_CONFIG_DIR: "/u/session-login" };
-  await discoverAccounts({ kind: "session", provider: "claude-3", env }, async scope => {
+  const launch = { command: "claude-wrapper", args: [], env };
+  await discoverAccounts({ kind: "session", provider: "claude-3", env, launch }, async scope => {
     scopes.push(scope);
     return [];
   }, { providers, includeDefault: true });
