@@ -106,7 +106,7 @@ node scripts/configure-provider-defaults.mjs
   - 已知限制：Paseo 的会话记录没有本轮结束原因。在第二次读取和重载命令之间（约 1 秒）自己结束本轮的会话，也会收到一条继续消息。
   - 和 `--dry-run` 一起用时，只列出现在在运行、重载后要发继续消息的候选会话，不发消息。
   - 目标目录的现有角色与目标角色不同时停止；确认变更后可加 `--change-role`。`compat` 保持角色文件为 null。新版本放到位后按修改时间从新到旧保留最近 3 份 `.prev-*` 备份（可用 `--keep-backups` 或 `PASEO_DEPLOY_KEEP_BACKUPS` 调整）并删除多余备份。
-- **模块告警**：`modules.status` 中每个模块可带 `alert`（可选字符串），表示模块运行中需要用户处理的问题，目前用于收尾通知、容量和换号通知的连续投递失败。模块用 `context.alert(() => 文案 | null)` 登记；只在模块运行时返回。
+- **模块告警**：`modules.status` 中每个模块可带 `alert`（可选字符串），表示模块运行中需要用户处理的问题。包含收尾通知、容量和换号通知的连续投递失败，以及[完成通知空转](docs/finish-loop.md)。模块用 `context.alert(() => 文案 | null)` 登记，运行时返回。
 - **提交前扫描**：`npm run scan`（已包含在 `npm run check`），命中邮箱、Apple 隐藏邮箱、webhook 地址或令牌格式时失败。测试数据所在行写 `scan-allow`。
 
 ## 任务概览模块
