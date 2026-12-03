@@ -44,6 +44,12 @@ test('影子与切回旧算法保留原值，阶段模式将同一账号跨机�
   assert.equal(shadow.recommendedProvider, fallback.recommendedProvider);
   assert.equal(stage.totalCanAdd, 1);
   assert.deepEqual(stage.accounts.map(account => account.load.total), [2, 2]);
+  for (const account of stage.accounts) {
+    const sessions = 'sessions' in account ? account.sessions : [];
+    const remote = sessions.find(session => session.hostId === 'remote');
+    assert.equal(remote?.stage, 'idle');
+    assert.equal(remote?.predictedFiveHourPctPerHour, 0);
+  }
   assert.equal(stage.comparison?.rows.find(row => row.provider === 'fixture-codex')?.reason, '未纳入 Claude 容量模型');
   assert.equal(stage.comparison?.complete, true);
   assert.equal(fallback.comparison, undefined);

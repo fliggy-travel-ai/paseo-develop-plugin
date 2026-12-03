@@ -133,7 +133,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
               stage: account.allocationAlgorithm === 'stage' ? account.stage?.sessions.find(session =>
                 session.id === id && session.provider === account.provider && session.role === 'main')?.stage : undefined,
             })));
-          const stagePriority = { heavy: 0, medium: 1, light: 2 };
+          const stagePriority = { heavy: 0, medium: 1, light: 2, idle: 3 };
           candidates.sort((a, b) => (stagePriority[a.stage ?? 'medium']) - (stagePriority[b.stage ?? 'medium']));
           for (const { id } of candidates) {
             if (stopped || cooldown[id] || journal.get(id)) continue;

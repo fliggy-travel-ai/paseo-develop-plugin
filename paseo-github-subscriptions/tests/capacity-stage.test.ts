@@ -24,7 +24,10 @@ test('按工作区阶段识别主会话；空闲子会话被定时消息唤醒�
     assert.deepEqual(sessionStage('main', 'idle', `143【${title}】容量`), { stage: expected, unknown: false });
   }
   assert.deepEqual(sessionStage('main', 'running', '143【未登记阶段】容量'), { stage: 'medium', unknown: true });
-  assert.equal(sessionStage('child', 'idle').stage, 'light');
+  for (const role of ['child', 'other', 'chief'] as const) {
+    for (const status of ['idle', 'error', 'waiting']) assert.equal(sessionStage(role, status).stage, 'idle');
+    for (const status of ['running', 'initializing']) assert.equal(sessionStage(role, status).stage, 'heavy');
+  }
   assert.equal(sessionStage('child', 'running').stage, 'heavy');
   assert.equal(sessionStage('chief', 'initializing').stage, 'heavy');
 });
@@ -111,4 +114,33 @@ test('周窗口近 3 小时的高消耗只展示，约束和排名用满 24 小�
   assert.equal(recent.stage.canAddByStage.heavy, 1);
   assert.equal(recent.stage.weekly?.constraintRateSource, 'window-average');
   assert.equal(targets([steady, recent], '')[0]?.provider, 'recent-spike');
+});
+
+
+test('线上 Max 快照的一重一中加十个空闲会话只按两个主会话计费', () => {
+  const now = Date.parse('2026-12-03T09:43:02.725Z');
+  const main = [session('heavy'), { ...session('medium'), status: 'idle', stage: 'medium' as const }];
+  const idle = Array.from({ length: 10 }, (_, index) => {
+    const role = [5, 6, 8].includes(index) ? 'other' : 'child';
+    return { ...session(`idle-${index}`, role), status: 'idle', stage: sessionStage(role, 'idle').stage };
+  });
+  const account = calculate({
+    provider: 'fixture-max', now, agents: main,
+    report: { fetchedAt: '2026-12-03T09:40:51.894Z', report: { status: 'available', planLabel: 'max', windows: [
+      { id: 'five_hour', remainingPct: 91, resetsAt: '2026-12-03T11:50:00.815188Z' },
+      { id: 'weekly', remainingPct: 47, resetsAt: '2026-12-04T10:00:00.815221Z' },
+    ] } },
+  });
+  const estimate = (sessions: CapacitySession[]) => estimateCapacity({ account, key: 'fixture', now, sessions });
+  const result = estimate([...main, ...idle]);
+  assert.equal(result.constraints.stableMarginPct, 18.75);
+  assert.equal(result.sessions.length, 12);
+  assert.ok(result.sessions.slice(2).every(item => item.stage === 'idle' && item.predictedFiveHourPctPerHour === 0));
+  assert.deepEqual(result.canAddByStage, estimate(main).canAddByStage);
+  assert.equal(result.canAddByStage.heavy, 0);
+  assert.ok(result.shortTaskCanAddByStage.heavy > 0);
+
+  // 保留一重一中，使用较低的实际费率校准做另一个有稳态余量的对照。
+  const calibrated = { scale: 0.75, background: 0.5, conversion: 0.1, conversionIntervals: 0, pairedShort: 0, pairedWeek: 0 };
+  assert.equal(estimateCapacity({ account, key: 'fixture', now, sessions: [...main, ...idle], calibration: calibrated }).canAddByStage.heavy, 1);
 });
