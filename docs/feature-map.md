@@ -201,10 +201,10 @@
 
 ## `ops.finishLoop` · 完成通知空转
 
-- **功能**　检测本机同一对会话反复被对方的完成通知唤醒。每起事件向幕僚长发一行告警，确认会话通道无法投递时改用升级通知 Webhook。控制台显示结果。
+- **功能**　检测本机同一对会话反复被对方的完成通知唤醒。每起事件向幕僚长发一行告警，确认会话通道无法投递时改用升级通知 Webhook。Paseo 0.18.2 上有时间线证据的归档会话唤醒按每次归档告警一次。控制台显示结果。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/finish-loop/index.ts)、[判定与验证](../paseo-github-subscriptions/docs/finish-loop.md)。
 - **测试**　`finish-loop.test.ts`、`tests/daemon-finish-loop.ts baseline|candidate`。
-- **真机**　双机隔离守护进程运行同一对照脚本。检查队列撤回或检测状态、幕僚长实收及模块开关。
+- **真机**　双机隔离守护进程运行同一对照脚本。检查活动会话的队列撤回或检测状态、幕僚长实收及模块开关。归档用例用隔离守护进程核对原生通知和队列接口回执。
 - **配置**　主实例默认开。收件人使用 `escalation.target`，备用通道使用 `escalation.webhook`。在 `modules` 中设置 `"ops.finishLoop": false` 可关闭。
 - **范围**　0.18.2 检测并告警。0.19.0 可撤回严格匹配且仍在队列中的单条通知。跨主机的往返轮次需要两端可关联的证据，当前只检测同一主机上的会话对。
 

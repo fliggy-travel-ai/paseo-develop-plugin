@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { PluginHookPayload } from '@getpaseo/plugin/server';
 import type { PaseoAgentQueueState } from '@getpaseo/client';
 import type { FetchAgentTimelinePayload } from '@getpaseo/client/internal/daemon-client';
+import { archivedWake, ArchivedWakeAlerts } from '../server/modules/finish-loop/archived.ts';
 import { appendSample, confirmed, readSample, WINDOW_MS, type Sample } from '../server/modules/finish-loop/detect.ts';
 import { withdrawalCandidate } from '../server/modules/finish-loop/queue.ts';
 import { finishLoopModule } from '../server/modules/finish-loop/index.ts';
@@ -65,6 +66,95 @@ test('撤回仅命中当前排队的反向空转通知', () => {
   assert.equal(candidate({ ...queueItem, sender: { kind: 'agent_notification', agentId: 'B', serverId: local, event: 'finished' } }), null);
   assert.equal(candidate({ ...queueItem, text: report('A', '任务完成', local, false) }), null);
   assert.equal(candidate(queueItem, { ...queueItem, id: 'user-prompt', sender: { kind: 'user' } }), null);
+});
+
+test('归档唤醒只认本轮开头的宿主通知和归档时间', () => {
+  const finished = notice();
+  const permission = { ...finished, item: { ...finished.item, name: 'agent_needs_permission' } } as Entry;
+  const afterArchive = new Date(date.valueOf() - 1000).toISOString();
+  const beforeArchive = new Date(date.valueOf() + 1000).toISOString();
+  const page = { entries: [finished], gap: false, hasOlder: false };
+  assert.equal(archivedWake(page, 'fixture-turn', afterArchive), true);
+  assert.equal(archivedWake({ ...page, entries: [permission] }, 'fixture-turn', afterArchive), true);
+  assert.equal(archivedWake(page, 'earlier-turn', afterArchive), false);
+  assert.equal(archivedWake(page, 'fixture-turn', beforeArchive), false);
+  assert.equal(archivedWake({ ...page, gap: true }, 'fixture-turn', afterArchive), false);
+  assert.equal(archivedWake({ ...page, hasOlder: true }, 'fixture-turn', afterArchive), false);
+  const manual = row({ type: 'user_message', text: '手动续接' });
+  assert.equal(archivedWake({ ...page, entries: [finished, manual] }, 'fixture-turn', afterArchive), false);
+  const ordinary = { ...finished, item: { ...finished.item, callId: 'provider-call' } } as Entry;
+  assert.equal(archivedWake({ ...page, entries: [ordinary] }, 'fixture-turn', afterArchive), false);
+});
+
+test('一次归档只告警一次，未知回执跨重载去重，再次归档可告警', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'archive-wake-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'archive-wake.json');
+  const sent: string[] = [];
+  const ports = { notify: async (_id: string, recipient: string) => {
+    sent.push(recipient);
+    assert.ok(Object.values(JSON.parse(await readFile(path, 'utf8'))).includes('started'));
+    return 'unknown' as const;
+  }, log: () => {} };
+  const observe = (alerts: ArchivedWakeAlerts, timestamp: number) => alerts.observeTurn(
+    'archived', 'fixture-turn', new Date(timestamp).toISOString(),
+    { entries: [notice()], gap: false, hasOlder: false } as FetchAgentTimelinePayload, local,
+  );
+  const first = new ArchivedWakeAlerts(path, new AbortController().signal, ports);
+  await observe(first, date.valueOf() - 2000);
+  await observe(first, date.valueOf() - 2000);
+  const reloaded = new ArchivedWakeAlerts(path, new AbortController().signal, ports);
+  await observe(reloaded, date.valueOf() - 2000);
+  assert.deepEqual(sent, ['archived']);
+  await observe(reloaded, date.valueOf() - 1000);
+  assert.deepEqual(sent, ['archived', 'archived']);
+});
+
+test('旧宿主的失败回合可告警，实时选中未归档的现任幕僚长', { timeout: 5000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'archive-wake-module-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  type Turn = PluginHookPayload<'agent.turn.after'>;
+  let hook: ((event: Turn) => Promise<unknown>) | undefined;
+  let recordRecipient!: (id: string) => void;
+  const recipient = new Promise<string>(resolve => { recordRecipient = resolve; });
+  const labels = { role: 'coordinator' };
+  const workspaceId = 'chief-workspace';
+  const archivedAt = new Date(date.valueOf() - 1000).toISOString();
+  const previous = { id: 'former', labels, workspaceId, archivedAt, updatedAt: date.toISOString() };
+  const successor = { id: 'current', labels, workspaceId, updatedAt: archivedAt };
+  const page = (entries: unknown[]) => ({ entries, pageInfo: { hasMore: false } });
+  const failures: unknown[] = [];
+  const stop = finishLoopModule.register({
+    stateDirectory: directory,
+    services: { daemon: { ready: async () => ({
+      client: {
+        getLastServerInfoMessage: () => ({ serverId: local, features: {} }),
+        fetchAgentTimeline: async () => ({ agent: previous, entries: [notice()], gap: false, hasOlder: false }),
+      },
+      paseo: {
+        workspaces: { list: async () => page([{ id: workspaceId, labels: ['幕僚长'] }]) },
+        agents: { list: async () => page([{ agent: previous }, { agent: successor }]),
+          ref: (id: string) => ({ send: async (text: string) => {
+            assert.match(text, /已归档会话被完成通知唤醒/);
+            recordRecipient(id);
+          } }),
+        },
+      },
+    }) } },
+    machine: { section: () => ({ ok: true, value: { target: { workspaceLabel: '幕僚长', agentLabels: labels } } }) },
+    server: { addHook: (_name: string, handler: typeof hook) => { hook = handler; return () => { hook = undefined; }; } },
+    alert: () => {},
+    fail: (error: unknown) => failures.push(error),
+  } as unknown as Context);
+  try {
+    await hook!({ agent: { id: previous.id }, turnId: 'fixture-turn', outcome: { kind: 'failed', error: { message: '夹具运行失败' } } } as Turn);
+    assert.equal(await recipient, successor.id);
+  } finally {
+    await stop?.();
+  }
+  assert.deepEqual(failures, []);
+  const state = JSON.parse(await readFile(join(directory, 'finish-loop', 'archived-wake-alerts.json'), 'utf8'));
+  assert.deepEqual(state, { [JSON.stringify([previous.id, archivedAt])]: 'queued' });
 });
 
 const cases = [

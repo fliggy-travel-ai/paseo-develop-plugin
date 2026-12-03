@@ -10,6 +10,7 @@ import type { EscalationSection, EscalationTarget } from '../answer-escalation/c
 import { postNotice, webhookCredentials } from '../answer-escalation/webhook.ts';
 import { isMainInstance, type Context, type Module } from '../types.ts';
 import { appendSample, confirmed, pairKey, readSample, WINDOW_MS, type Sample } from './detect.ts';
+import { ArchivedWakeAlerts } from './archived.ts';
 import { lowerPriority, watchPair, withdrawalCandidate } from './queue.ts';
 
 const ID = 'ops.finishLoop';
@@ -42,7 +43,7 @@ function alertLine(incident: Incident) {
   return `【升级通知】完成通知空转 · 会话 ${left} ↔ ${right} · 来回 ${incident.trips} 轮 · 持续 ${seconds} 秒 · 请核对双方并人工处理空转，后续转达关闭完成订阅`;
 }
 
-async function deliverToChief(context: Context, target: EscalationTarget, incident: Incident, line: string, localServerId: string, signal: AbortSignal) {
+async function deliverToChief(context: Context, target: EscalationTarget, incident: Pick<Incident, 'id'> & { agents: readonly string[] }, line: string, localServerId: string, signal: AbortSignal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
   const open = channelOpener(() => context.services.daemon.ready(), deadline);
   let host;
@@ -116,6 +117,7 @@ export const finishLoopModule: Module = {
   id: ID,
   label: '完成通知空转',
   defaultEnabled: true,
+  backgroundHooks: ['agent.turn.after'],
   appliesTo: isMainInstance,
   register(context) {
     const directory = join(context.stateDirectory, 'finish-loop');
@@ -136,6 +138,16 @@ export const finishLoopModule: Module = {
       failed = true;
       context.fail(error);
     };
+    const archived = new ArchivedWakeAlerts(join(directory, 'archived-wake-alerts.json'), signal, {
+      log: line => console.info(`[开发自动化] ${ID} ${line}`),
+      notify: async (id, recipient, serverId) => {
+        const section = context.machine.section<EscalationSection>('escalation');
+        if (!section.ok) return 'unavailable';
+        const line = `【升级通知】已归档会话被完成通知唤醒 · 会话 ${recipient.slice(0, 8)} · 请核对原完成订阅`;
+        const outcome = await deliverToChief(context, section.value.target, { id, agents: [recipient] }, line, serverId, signal);
+        return outcome === 'target-in-loop' ? 'target-missing' : outcome;
+      },
+    });
     void loaded.then(records => {
       if (signal.aborted) return;
       for (const record of records) {
@@ -188,9 +200,9 @@ export const finishLoopModule: Module = {
     };
     context.alert(() => {
       const last = [...incidents.values()].sort((a, b) => b.lastAt - a.lastAt)[0];
-      if (!last) return null;
+      if (!last) return archived.alert();
       const withdrawal = last.withdrawal ? ` · ${WITHDRAWAL_STATUS[last.withdrawal]}` : '';
-      return `${alertLine(last)} · ${DELIVERY_STATUS[last.delivery]}${withdrawal}${incidents.size > 1 ? ` · 共 ${incidents.size} 起` : ''}`;
+      return [`${alertLine(last)} · ${DELIVERY_STATUS[last.delivery]}${withdrawal}${incidents.size > 1 ? ` · 共 ${incidents.size} 起` : ''}`, archived.alert()].filter(Boolean).join(' · ');
     });
 
     const tryWithdraw = async (key: string, serverId: string) => {
@@ -240,15 +252,25 @@ export const finishLoopModule: Module = {
         let serverId: string | undefined;
         let exactTurn = outcome.kind !== 'completed';
         let daemon;
-        if (turnId && outcome.kind === 'completed') {
+        if (turnId) {
           try {
             daemon = await context.services.daemon.ready();
             if (signal.aborted) return;
-            serverId = daemon.client.getLastServerInfoMessage()?.serverId;
-            const page = await daemon.client.fetchAgentTimeline(agent.id, { direction: 'tail', limit: 24, timeout: 3000 });
-            exactTurn = !page.gap && page.entries.some(row => row.turnId === turnId) &&
-              (!page.hasOlder || page.entries[0]?.turnId !== turnId);
-            if (serverId && exactTurn) sample = readSample(agent.id, serverId, turnId, page.entries);
+            const info = daemon.client.getLastServerInfoMessage();
+            serverId = info?.serverId;
+            const legacy = !!serverId && !info?.features?.agentMessageQueue;
+            if (outcome.kind === 'completed' || legacy) {
+              const page = await daemon.client.fetchAgentTimeline(agent.id, { direction: 'tail', limit: 24, timeout: 3000 });
+              if (outcome.kind === 'completed') {
+                exactTurn = !page.gap && page.entries.some(row => row.turnId === turnId) &&
+                  (!page.hasOlder || page.entries[0]?.turnId !== turnId);
+                if (serverId && exactTurn) sample = readSample(agent.id, serverId, turnId, page.entries);
+              }
+              if (legacy && serverId && page.agent?.archivedAt) {
+                // 状态文件故障由模块隔离处理，不能按“未发送”继续。
+                await archived.observeTurn(agent.id, turnId, page.agent.archivedAt, page, serverId).catch(failedRead);
+              }
+            }
           } catch {
             // 连接、截断或轮次竞态分别由下一条完整记录重新建立证据。
           }
