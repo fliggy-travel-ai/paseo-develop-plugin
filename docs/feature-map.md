@@ -1,8 +1,13 @@
 # 开发自动化功能地图
 
-每节对应 [MODULES](../paseo-github-subscriptions/server/modules/index.ts) 中的一个模块。代码和测试路径以 `paseo-github-subscriptions/` 为根。配置项列出 `machine.json` 的开关和相关区块。功能、模块或验收入口改变时，在同一 PR 更新本页。
+模块条目对应 [MODULES](../paseo-github-subscriptions/server/modules/index.ts)。代码和测试路径以 `paseo-github-subscriptions/` 为根。配置项列出 `machine.json` 的开关和相关区块。功能、模块或验收入口改变时，在同一 PR 更新本页。
 
 真机验证先按[插件验证技能](../.agents/skills/plugin-verification/SKILL.md)核对部署提交和模块状态。下列会发消息、建会话或改状态的场景使用验收会话。
+
+## 插件部署
+
+- **入口**　[部署技能](../.agents/skills/plugin-deployment/SKILL.md)和[部署脚本](../paseo-github-subscriptions/scripts/deploy.ts)。
+- **行为**　试运行列出可能被打断的会话。正式部署直接重载，并尝试恢复被打断的会话。结束时检查临时检出的 Paseo 注册情况，发现匹配项时打印清理命令。
 
 ## `providers.cloudSession` · 云端会话
 
@@ -162,6 +167,7 @@
 - **功能**　按阶段与双窗口估算 Claude 容量，对照同主机账号并评估迁移目标。快照保留空闲非主会话，额度消耗计 0。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/capacity/index.ts)。
 - **测试**　`capacity-stage.test.ts`、`capacity-samples.test.ts`、`capacity-snapshot.test.ts`、`capacity-migrate.test.ts`、`capacity-recovery.test.ts`、`notifier-delivery-health.test.ts`。
+- **合并前试算**　从运行中的插件导出匿名容量输入，再用候选代码离线对比每个账号的席位。步骤见[实时快照试算](../.agents/skills/plugin-development/SKILL.md#实时快照试算)。
 - **真机**　将 `capacity.snapshot` 的窗口、阶段负载及账号排序与真实会话对账。只用验收会话验证迁移和通知。连续投递失败告警的核对方法同 `dispatch.finalize`。
 - **配置**　默认关。区块 `capacity`。
 - **已知问题**　容量取决于可读的会话与额度信息。未知结果需读回后再决定。

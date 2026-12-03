@@ -12,6 +12,7 @@ import { daemonMigrationPort } from './daemon-migration.ts';
 import { createNotifier } from '../dispatch-finalize/notifier.ts';
 import { signature, shouldPublish, publicationKey, publicationAccount, type PublicationState } from './publisher.ts';
 import { capacitySnapshot, capacityClearReview } from '../../../shared/capacity.ts';
+import { capacityReplayInput, type CapacityReplay } from '../../../shared/capacity-replay.ts';
 import { isMainInstance, type Module } from '../types.ts';
 import { snapshot } from './snapshot.ts';
 import type { Account } from './model.ts';
@@ -59,15 +60,21 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
     let cooldownLoaded = false;
     const clearing = new Set<string>();
     context.alert(() => notifier?.alert?.() ?? null);
-    const readSnapshot = async (record = false) => {
+    const readSnapshot = async (record = false, capture?: (input: CapacityReplay) => void) => {
       if (deps.readSnapshot) return deps.readSnapshot();
       const config = context.machine.section<{ sourceId: string }>('claudeAccounts');
       const { client } = await context.services.daemon.ready();
       const hosts = context.config.algorithm === 'legacy' ? undefined : await context.services.main?.readyHosts().catch(() => undefined);
       return snapshot(client, context.services.home, context.config, config.ok ? config.value.sourceId : 'claude-accounts',
-        { hosts, hostsExpected: !!context.services.main, samples, record: record && !stopped, warn });
+        { hosts, hostsExpected: !!context.services.main, samples, record: record && !stopped, warn, capture });
     };
     context.server.handle(capacitySnapshot, () => readSnapshot());
+    context.server.handle(capacityReplayInput, async () => {
+      let input: CapacityReplay | undefined;
+      await readSnapshot(false, value => { input = value; });
+      if (!input) throw Error('容量输入不可用');
+      return input;
+    });
     context.server.handle(capacityClearReview, async ({ agentId }) => {
       await start;
       if (!recoveryReady) throw Error('迁移恢复尚未完成');
