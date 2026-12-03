@@ -5,6 +5,8 @@ import {
   type ProviderPrompt,
 } from "@getpaseo/plugin/server/provider";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 export function fixtureProvider(): ProviderRegistration {
   return {
     id: "notification-fixture",
@@ -20,7 +22,8 @@ export function fixtureProvider(): ProviderRegistration {
         "session.persistence",
       ]);
       const listeners = new Set<(event: ProviderEvent) => void>();
-      const sessions = new Map<string, { turnId: string; kind: string }>();
+      const sessions = new Map<string, { turnId: string; cwd: string }>();
+      const commandChecks = new Map<string, ReturnType<typeof setInterval>>();
       const emit = (event: ProviderEvent) => {
         for (const listener of listeners) listener(event);
       };
@@ -50,6 +53,7 @@ export function fixtureProvider(): ProviderRegistration {
           return () => listeners.delete(listener);
         },
         async close() {
+          for (const timer of commandChecks.values()) clearInterval(timer);
           listeners.clear();
           sessions.clear();
         },
@@ -69,7 +73,7 @@ export function fixtureProvider(): ProviderRegistration {
             return;
           }
           if (input.type === "session.open") {
-            sessions.set(input.sessionId, { turnId: "", kind: "" });
+            sessions.set(input.sessionId, { turnId: "", cwd: input.config.cwd });
             emit({
               type: "session.opened",
               requestId: input.requestId,
@@ -110,7 +114,8 @@ export function fixtureProvider(): ProviderRegistration {
                     .map((p) => p.text)
                     .join("")
                 : prompt.input.name;
-            sessions.set(sessionId, { turnId, kind: text });
+            const { cwd } = sessions.get(sessionId)!;
+            sessions.set(sessionId, { turnId, cwd });
             emit({
               type: "timeline.item",
               sessionId,
@@ -128,6 +133,30 @@ export function fixtureProvider(): ProviderRegistration {
               result: { type: "turn", turnId },
             });
             emit({ type: "session.turn", sessionId, turnId, state: "started" });
+            if (text === "hold-short" || text === "hold-long") {
+              const callId = randomUUID();
+              const tool = (running: boolean) => emit({ type: "timeline.item", sessionId, item: {
+                id: randomUUID(), type: "tool_call", callId, name: "shell",
+                detail: { type: "shell", command: text, ...(running ? {} : { exitCode: 0, output: "done" }) },
+                status: running ? "running" : "completed", error: null,
+              } });
+              tool(true);
+              if (text === "hold-long") {
+                for (let index = 0; index < 25; index++) emit({ type: "timeline.item", sessionId, item: {
+                  id: randomUUID(), type: "tool_call", callId: randomUUID(), name: `fixture-${index}`,
+                  detail: { type: "plain_text", text: "验证记录" }, status: "completed", error: null,
+                } });
+              }
+              const timer = setInterval(() => {
+                if (!existsSync(join(cwd, `${text}.done`))) return;
+                clearInterval(timer);
+                commandChecks.delete(sessionId);
+                tool(false);
+                finish(sessionId);
+              }, 25);
+              commandChecks.set(sessionId, timer);
+              return;
+            }
             if (text === "ask") {
               emit({
                 type: "session.permission",
@@ -214,6 +243,8 @@ export function fixtureProvider(): ProviderRegistration {
             return;
           }
           if (input.type === "session.interrupt") {
+            const running = commandChecks.get(input.sessionId);
+            if (running) { clearInterval(running); commandChecks.delete(input.sessionId); }
             emit({ type: "request.completed", requestId: input.requestId });
             return;
           }

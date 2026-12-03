@@ -155,7 +155,7 @@ export class MainServices {
     const stopped = this.guard(); if (stopped) return stopped;
     this.initializing ??= (async () => {
       const active = await this.daemon.ready();
-      this.runtime = new Runtime(this.directory, active.paseo);
+      this.runtime = new Runtime(this.directory, active.paseo, active.client);
       await this.runtime.start();
       if (this.stopped) await this.runtime.stop();
       return this.runtime;

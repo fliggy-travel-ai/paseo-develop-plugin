@@ -72,16 +72,16 @@ function satisfiesRange(version: string, range: string): boolean {
   });
 }
 
-test('paseo-plugin.json 保留最低版本要求，允许 Paseo 0.18 测试版和后续升级', async () => {
+test('paseo-plugin.json 要求支持无发信会话排队的 Paseo 版本', async () => {
   const manifest = JSON.parse(
     await readFile(new URL('../paseo-plugin.json', import.meta.url), 'utf8'),
   ) as { requirements?: { paseo?: string } };
   const range = manifest.requirements?.paseo ?? '';
-  for (const ok of ['0.18.0-0', '0.18.0-beta.1', '0.18.0-rc.2', '0.18.0', '0.18.2', '0.19.0']) {
+  for (const ok of ['0.18.2', '0.19.0']) {
     const stableVersion = ok.split('-')[0]!;
     assert.equal(satisfiesRange(ok, range) || satisfiesRange(stableVersion, range), true, `应当兼容 ${ok}`);
   }
-  for (const bad of ['0.14.9', '0.15.0', '0.16.3', '0.17.0', '0.17.1', '0.17.9-beta.1']) {
+  for (const bad of ['0.17.9', '0.18.0', '0.18.1']) {
     const stableVersion = bad.split('-')[0]!;
     assert.equal(satisfiesRange(bad, range) || satisfiesRange(stableVersion, range), false, `不应当匹配 ${bad}`);
   }
