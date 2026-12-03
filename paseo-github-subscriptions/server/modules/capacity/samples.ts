@@ -35,7 +35,12 @@ export const parseCapacitySampleRows = (content: string) =>
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const smooth = (before: number, now: number) => before * 0.8 + now * 0.2;
-const sessionKey = (session: Measurement['sessions'][number]) => JSON.stringify([session.hostId, session.id, session.stage]);
+// 旧记录没有状态，非主会话过去只有 running/initializing 会标重。
+export function sampledStage(session: Measurement['sessions'][number]) {
+  return session.role !== 'main' && session.stage !== 'heavy' ? 'idle' : session.stage;
+}
+
+const sessionKey = (session: Measurement['sessions'][number]) => JSON.stringify([session.hostId, session.id, sampledStage(session)]);
 
 function delta(previous: Sample['fiveHour'], current: Sample['fiveHour'], at: number) {
   return resetTime(previous) === resetTime(current) && resetTime(current) > at && current.remainingPct <= previous.remainingPct
@@ -53,7 +58,7 @@ export function calibrate(measurement: Measurement, previous?: Sample, contiguou
   if (actual === null || weekDelta === null || signature(previous.sessions) !== signature(sessions)) return current;
   const hours = (fetchedAt - previous.fetchedAt) / HOUR;
   const base = stageRates(tier);
-  const sessionRate = sessions.reduce((sum, session) => sum + base[session.stage], 0);
+  const sessionRate = sessions.reduce((sum, session) => sum + base[sampledStage(session)], 0);
   const predicted = (calibration.background + sessionRate * calibration.scale) * hours;
   if (sessionRate === 0) {
     calibration.background = smooth(calibration.background, clamp(actual / hours, 0, base.heavy));
@@ -130,7 +135,10 @@ export class CapacitySamples {
     for (const sample of samples) {
       if (previousAt !== undefined && sample.fetchedAt <= previousAt) continue;
       if (previousAt !== undefined && sample.fetchedAt - previousAt > 2 * INTERVAL) { observed.clear(); previousAt = undefined; }
-      const present = new Map(sample.sessions.map(session => [JSON.stringify([session.hostId, session.id]), session.stage]));
+      const present = new Map(sample.sessions.flatMap(session => {
+        const stage = sampledStage(session);
+        return stage === 'idle' ? [] : [[JSON.stringify([session.hostId, session.id]), stage] as const];
+      }));
       for (const [key, value] of observed) {
         if (present.get(key) === value.stage) continue;
         if (value.witnessedStart) lifetimes[value.stage].push((sample.fetchedAt - value.at) / HOUR);

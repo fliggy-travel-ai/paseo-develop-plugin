@@ -3,11 +3,11 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { capacityStages } from '../shared/capacity.ts';
 import { HOUR, stageRates } from '../server/modules/capacity/stage-model.ts';
-import { parseCapacitySampleRows, type CapacitySample } from '../server/modules/capacity/samples.ts';
+import { parseCapacitySampleRows, sampledStage, type CapacitySample } from '../server/modules/capacity/samples.ts';
 
 type Point = { x: number[]; y: number };
 const dot = (a: number[], b: number[]) => a.reduce((sum, value, i) => sum + value * b[i]!, 0);
-const signs = (sample: CapacitySample) => sample.sessions.map(session => JSON.stringify([session.hostId, session.id, session.stage])).sort().join('\n');
+const signs = (sample: CapacitySample) => sample.sessions.map(session => JSON.stringify([session.hostId, session.id, sampledStage(session)])).sort().join('\n');
 
 const directory = process.argv[2];
 if (!directory) throw Error('用法：capacity-fit.ts <容量采样目录>');
@@ -22,7 +22,8 @@ for (const file of files) {
       if (!previous || !account.error || account.tier !== previous.tier || account.fetchedAt <= previous.fetchedAt
         || previous.fiveHour.resetsAt !== account.fiveHour.resetsAt || signs(previous) !== signs(account) || !account.sessions.length) continue;
       const hours = (account.fetchedAt - previous.fetchedAt) / HOUR;
-      const x = capacityStages.map(stage => account.sessions.filter(session => session.stage === stage).length * previous.calibration.scale);
+      const x = capacityStages.map(stage => account.sessions.filter(session => sampledStage(session) === stage).length * previous.calibration.scale);
+      if (!x.some(Boolean)) continue;
       const y = Math.max(0, account.error.actual / hours - previous.calibration.background);
       observations[account.tier].push({ x, y });
     }

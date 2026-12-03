@@ -159,7 +159,7 @@
 
 ## `capacity.mainSessions` · 容量与换号
 
-- **功能**　按阶段与双窗口估算 Claude 容量，对照同主机账号并评估迁移目标。
+- **功能**　按阶段与双窗口估算 Claude 容量，对照同主机账号并评估迁移目标。快照保留空闲非主会话，额度消耗计 0。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/capacity/index.ts)。
 - **测试**　`capacity-stage.test.ts`、`capacity-samples.test.ts`、`capacity-snapshot.test.ts`、`capacity-migrate.test.ts`、`capacity-recovery.test.ts`、`notifier-delivery-health.test.ts`。
 - **真机**　将 `capacity.snapshot` 的窗口、阶段负载及账号排序与真实会话对账。只用验收会话验证迁移和通知。连续投递失败告警的核对方法同 `dispatch.finalize`。

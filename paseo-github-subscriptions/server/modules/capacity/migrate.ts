@@ -41,7 +41,7 @@ export async function migrate(port: MigrationPort, agent: MigrationAgent, accoun
   if (agent.labels['dsh.migration-state'] === 'needs_review') return 'needs_review';
   const stage = source.stage?.sessions.find(session => session.id === agent.id
     && session.provider === source.provider && session.role === 'main')?.stage;
-  const candidates = targets(accounts, source.provider, stage).slice(0, 2);
+  const candidates = targets(accounts, source.provider, stage === 'idle' ? undefined : stage).slice(0, 2);
   const result = { oldAgentId: agent.id, fromProvider: source.provider, reason, needId: agent.labels.need || agent.labels.issue };
   if (agent.labels['dsh.lb'] !== 'manual' && !candidates.length) {
     // Yang 2026-11-10：确实没有可接账号时，默认等原账号额度恢复，不发异常请示总控。

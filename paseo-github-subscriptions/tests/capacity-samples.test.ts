@@ -29,6 +29,11 @@ test('EWMA 忽略重复、重置、回升和负载变化；背景只由无会话
   const idle = calibrate({ ...secondInput, sessions: [] }, calibrate({ ...first, sessions: [] }));
   assert.ok(idle.calibration.background > 0.5);
   assert.equal(idle.calibration.scale, 1);
+  const oldChild = { hostId: 'host', id: 'child', role: 'child', stage: 'light' } as const;
+  const oldSample = calibrate({ ...first, sessions: [oldChild] });
+  const current = calibrate({ ...secondInput, sessions: [{ ...oldChild, stage: 'idle' }] }, oldSample);
+  assert.deepEqual(current.calibration, idle.calibration);
+  assert.deepEqual(current.error, idle.error);
 });
 
 test('只用成对有效读数校准周折算', () => {

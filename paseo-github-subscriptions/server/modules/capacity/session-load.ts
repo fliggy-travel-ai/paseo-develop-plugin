@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
-import type { CapacitySession, CapacityStage } from '../../../shared/capacity.ts';
+import { nonMainCapacityStage, type CapacitySession, type CapacitySessionStage } from '../../../shared/capacity.ts';
 import { parseWorkspaceTitle } from '../../../shared/task-overview-stage.ts';
 import { parentLink } from '../../core/session-roles.ts';
 import { isChief } from '../task-overview-registry/access.ts';
@@ -13,16 +13,14 @@ const HEAVY = new Set(['开发中', '验证中', '发布中', '生产部署', '�
 const MEDIUM = new Set(['问题核实', '需求分析', '复盘意见实施', '等 CI', '等待 CI']);
 const LIGHT = new Set(['方案待确认', '复盘待审', '空闲巡检', '已完成', '暂停']);
 
-export function sessionStage(role: CapacitySession['role'], status: string, title?: string | null): { stage: CapacityStage; unknown: boolean } {
+export function sessionStage(role: CapacitySession['role'], status: string, title?: string | null): { stage: CapacitySessionStage; unknown: boolean } {
   if (role === 'main') {
     const value = parseWorkspaceTitle(title)?.rawStage ?? '';
     if (HEAVY.has(value)) return { stage: 'heavy', unknown: false };
     if (LIGHT.has(value)) return { stage: 'light', unknown: false };
     return { stage: 'medium', unknown: !MEDIUM.has(value) };
   }
-  if (status === 'running' || status === 'initializing') return { stage: 'heavy', unknown: false };
-  if (status === 'idle' || status === 'error' || status === 'waiting') return { stage: 'light', unknown: false };
-  return { stage: 'medium', unknown: true };
+  return { stage: nonMainCapacityStage(status), unknown: false };
 }
 
 export interface LocalLoad {

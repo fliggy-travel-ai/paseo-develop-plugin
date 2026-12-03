@@ -77,7 +77,11 @@ export const quotaToolModule: Module = {
       const wanted = new Set(keys);
       return {
         accounts: local.accounts.filter(account => account.verified && wanted.has(account.key))
-          .map(({ key, sessions }) => ({ key, sessions })),
+          .map(({ key, sessions }) => ({
+            key,
+            // 保持旧主机能读取同一 RPC。估算端按原始状态重判非主会话阶段。
+            sessions: sessions.map(session => ({ ...session, stage: session.stage === 'idle' ? 'light' as const : session.stage })),
+          })),
         unresolved: local.accounts.some(account => !account.verified && account.sessions.length > 0),
       };
     });

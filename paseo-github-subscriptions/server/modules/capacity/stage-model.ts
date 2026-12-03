@@ -1,4 +1,4 @@
-import { capacityStages, type CapacitySession, type CapacityStage } from '../../../shared/capacity.ts';
+import { capacityStages, nonMainCapacityStage, type CapacitySession, type CapacityStage, type CapacitySessionStage } from '../../../shared/capacity.ts';
 import type { Account, Tier } from './model.ts';
 
 export const HOUR = 3600_000;
@@ -21,9 +21,9 @@ export function initialCalibration(tier: Tier): Calibration {
   return { scale: 1, background: tier === 'max' ? 0.5 : 2.5, conversion: 0.1, conversionIntervals: 0, pairedShort: 0, pairedWeek: 0 };
 }
 
-export function stageRates(tier: Tier, scale = 1): StageValues {
+export function stageRates(tier: Tier, scale = 1): Record<CapacitySessionStage, number> {
   const heavy = 8.5 * (tier === 'max' ? 1 : 5) * scale;
-  return { heavy, medium: heavy / 2, light: heavy / 10 };
+  return { heavy, medium: heavy / 2, light: heavy / 10, idle: 0 };
 }
 
 export type Window = NonNullable<Account['fiveHour']>;
@@ -130,7 +130,10 @@ export function estimateCapacity(input: {
   const weekly = account.weekly && estimateWindow(account.weekly, now, age, 168, input.week ?? []);
   const calibration = account.tier && (input.calibration ?? initialCalibration(account.tier));
   const rates = account.tier && calibration ? stageRates(account.tier, calibration.scale) : null;
-  const sessions = input.sessions.map(session => ({ ...session, predictedFiveHourPctPerHour: rates?.[session.stage] ?? null }));
+  const sessions = input.sessions.map(session => {
+    const stage = session.role === 'main' ? session.stage : nonMainCapacityStage(session.status);
+    return { ...session, stage, predictedFiveHourPctPerHour: stage === 'idle' ? 0 : rates?.[stage] ?? null };
+  });
   const canAddByStage = emptySlots();
   const shortTaskCanAddByStage = emptySlots();
   const candidateGaps: CandidateGaps = {
@@ -169,7 +172,7 @@ export function estimateCapacity(input: {
   if (input.missingPeer) return { ...result, reason: '同账号远端会话负载暂不可读' };
   if (weekly.remainingPct <= 5) return { ...result, reason: '周额度不超过 5%' };
 
-  const warmupLimit = account.warmup ? Math.max(0, Math.floor(account.baseCap / 2) - sessions.length) : Infinity;
+  const warmupLimit = account.warmup ? Math.max(0, Math.floor(account.baseCap / 2) - sessions.filter(session => session.stage !== 'idle').length) : Infinity;
   const weekCostOf = (stage: CapacityStage, duration: number) => k * (rates[stage] * Math.min(weekHours, duration) + startup);
   const weekLimited = weekly.remainingPct <= 10 || weekMargin < weekCostOf('heavy', input.lifetimes?.heavy ?? DEFAULT_LIFETIME);
   for (const stage of capacityStages) {
