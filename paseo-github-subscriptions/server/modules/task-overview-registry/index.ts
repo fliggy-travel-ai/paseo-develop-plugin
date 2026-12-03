@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { join } from 'node:path';
 import { defineAgentTool, type AgentToolContext, type AgentToolDefinition } from '@getpaseo/plugin/server';
 import type { PaseoApi } from '@getpaseo/client';
@@ -21,10 +22,11 @@ import { FactsCollector, SESSION_FACTS_RPC } from './collect.ts';
 import { TASK_OVERVIEW_SECTION_DEFAULT, TaskOverviewSectionSchema, thresholdsOf, type TaskOverviewSection } from './config.ts';
 import type { SnapshotLike } from './fallback.ts';
 import { PrTracker } from './pr.ts';
+import { REGISTRATION_REMINDER_INTERVAL_MS, registrationReminders } from './registration-reminders.ts';
 import { RegistryService, type SessionInfo } from './service.ts';
 import { NeedStore } from './store.ts';
 
-const PARENT_LOOKUP_TIMEOUT_MS = 3000;
+const OPEN_HOOK_TIMEOUT_MS = 2000;
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 5;
 
@@ -95,6 +97,7 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
     const main = mainOf(context);
     const store = new NeedStore(join(context.stateDirectory, 'task-overview', 'needs'));
     const log = (line: string) => console.error(`[开发自动化·任务概览] ${line}`);
+    const registration = registrationReminders(context, store, log);
 
     const collector = new FactsCollector({
       selfHost: async () => (await main.readyHosts()).selfHost(),
@@ -181,13 +184,16 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
     const removeOpen = server.addHook('agent.open.before', async ({ request }) => {
       if (request.purpose === 'history') return request;
       const session = { agentId: request.agentId, workspaceId: request.workspaceId ?? null, title: request.title ?? null, labels: request.labels ?? {} };
-      const inject = await decideInjection(session, {
+      const inject = await deadline(decideInjection(session, {
         readRoles: () => sessionRoles(services.home).read(),
         fetchAgent: async agentId => {
-          const found = await deadline((async () => (await services.daemon.ready()).client.fetchAgent(agentId))(), PARENT_LOOKUP_TIMEOUT_MS);
+          // 连接尚未就绪时不把等待带入打开会话的路径。
+          const client = services.daemon.current()?.client;
+          if (!client) throw new Error('守护进程尚未就绪');
+          const found = await client.fetchAgent(agentId, { timeout: OPEN_HOOK_TIMEOUT_MS });
           return found?.agent ? { workspaceId: found.agent.workspaceId, archivedAt: found.agent.archivedAt ?? null } : null;
         },
-      });
+      }), OPEN_HOOK_TIMEOUT_MS).catch(() => false);
       if (!inject) return request;
       const missing = tools.filter(tool => !request.tools.some(existing => existing.name === tool.name));
       return missing.length ? { ...request, tools: [...request.tools, ...missing] } : request;
@@ -197,16 +203,17 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
     let stopped = false;
     let activeBusy = false;
     let idleBusy = false;
+    let reminderBusy = false;
     const pending = new Set<Promise<unknown>>();
-    const runTick = (task: () => Promise<unknown>) => {
-      const promise = task().catch(error => { if (!stopped) log(`后台推导失败：${summarizeError(error)}`); });
+    const runTick = (name: string, task: () => Promise<unknown>) => {
+      const promise = measureTask(name, task).catch(error => { if (!stopped) log(`后台推导失败：${summarizeError(error)}`); });
       pending.add(promise);
       void promise.finally(() => pending.delete(promise));
     };
     const activeTimer = setInterval(() => {
       if (stopped || activeBusy) return;
       activeBusy = true;
-      runTick(async () => {
+      runTick('refresh-watched-workspaces', async () => {
         try { for (const workspaceId of service.watchedWorkspaces()) if (!stopped) await service.refreshWorkspace(workspaceId); }
         finally { activeBusy = false; }
       });
@@ -214,25 +221,33 @@ export const taskOverviewRegistryModule: Module<TaskOverviewSection> = {
     const idleTimer = setInterval(() => {
       if (stopped || idleBusy) return;
       idleBusy = true;
-      runTick(async () => { try { await service.refreshAll(); } finally { idleBusy = false; } });
+      runTick('refresh-needs', async () => { try { await service.refreshAll(); } finally { idleBusy = false; } });
     }, config.idlePollSeconds * 1000);
     const prTimer = setInterval(() => {
       if (stopped) return;
-      runTick(async () => { await service.scan(); await prs.refresh(service.prUrls()); });
+      runTick('refresh-pull-requests', async () => { await service.scan(); await prs.refresh(service.prUrls()); });
     }, config.prPollMinutes * 60_000);
+    const reminderTimer = setInterval(() => {
+      if (stopped || reminderBusy) return;
+      reminderBusy = true;
+      runTick('check-registration-reminders', () => registration.check().finally(() => { reminderBusy = false; }));
+    }, REGISTRATION_REMINDER_INTERVAL_MS);
     activeTimer.unref?.();
     idleTimer.unref?.();
     prTimer.unref?.();
-    runTick(async () => { await service.scan(); await prs.refresh(service.prUrls()); });
+    reminderTimer.unref?.();
+    runTick('refresh-pull-requests', async () => { await service.scan(); await prs.refresh(service.prUrls()); });
 
     return async () => {
       // 先同步停掉服务和合并请求读取，后台推导在下一个检查点退出，再等进行中的任务。
       stopped = true;
+      registration.stop();
       service.halt();
       prs.stop();
       clearInterval(activeTimer);
       clearInterval(idleTimer);
       clearInterval(prTimer);
+      clearInterval(reminderTimer);
       removeOpen();
       if (main.taskOverviewRegistry === service) main.taskOverviewRegistry = null;
       await Promise.allSettled([...pending]);

@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -260,9 +261,11 @@ export class EscalationRuntime {
     attempt.check();
 
     attempt.add(server.addHook('agent.permission.before', async e => {
+      if (attempt.cancelled) return;
       await engine.serial(async () => { await refreshRoles(); updateAgent(e.agent as never); await asked(e.agent, e.request as never); await tick(); });
     }));
     attempt.add(server.addHook('agent.permission.after', async e => {
+      if (attempt.cancelled) return;
       await engine.serial(async () => {
         await refreshRoles(); updateAgent(e.agent as never);
         if (config.mains.includes(e.agent.id)) await engine.resolved(e.agent.id, e.requestId, e.resolution, true);
@@ -272,6 +275,7 @@ export class EscalationRuntime {
       });
     }));
     attempt.add(server.addHook('agent.turn.after', async e => {
+      if (attempt.cancelled) return;
       const at = Date.now();
       await engine.serial(async () => {
         await refreshRoles(); updateAgent(e.agent as never);
@@ -355,13 +359,13 @@ export class EscalationRuntime {
         await tick();
       });
     }
-    const timer = setInterval(() => run(async () => { await tick(); }), 1000);
+    const timer = setInterval(() => run(() => measureTask('deliver-escalations', tick)), 1000);
     attempt.add(() => clearInterval(timer));
     // 存量记录：回填请求编号后立即对账一次（只结束已归档或不存在的），之后定时对账。
     // 引擎对账同样按等待列表判断，启动宽限期内不做。
     const reconcile = async () => { await reconciler.sweep(); if (reconciler.trusted()) await engine.reconcilePending(); };
     run(async () => { await reconciler.backfill(auditPath); await reconcile(); });
-    const reconcileTimer = setInterval(() => run(reconcile), RECONCILE_MS);
+    const reconcileTimer = setInterval(() => run(() => measureTask('reconcile-escalations', reconcile)), RECONCILE_MS);
     attempt.add(() => clearInterval(reconcileTimer));
     if (section.quotaAlerts.enabled) {
       this.quotaAlerts = new QuotaAlerts({
@@ -426,6 +430,7 @@ export class EscalationRuntime {
     if (newWorkspaces) {
       // 创建钩子覆盖创建瞬间，订阅用于补漏。相同工作区共用去重键。
       attempt.add(this.options.server.addHook('workspace.create.after', async e => {
+        if (attempt.cancelled) return;
         await engine.serial(async () => {
           await refreshRoles();
           const w = e.workspace;

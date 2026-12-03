@@ -60,7 +60,7 @@ export const quotaGateModule: Module<QuotaGateConfig> = {
     return server.addHook('agent.create.before', async ({ request }) => {
       const { provider, model } = request.config;
       if (gateExcluded(current.excludeProviders, provider)) return request;
-      const deadline = AbortSignal.timeout(15_000);
+      const deadline = AbortSignal.timeout(3_000);
       const floor = current.minRemainingPct;
       const checked = await within(services.daemon.ready().then(async ({ client }) => {
         if (deadline.aborted) return;

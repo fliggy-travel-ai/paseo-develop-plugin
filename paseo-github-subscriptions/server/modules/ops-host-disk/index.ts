@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { statfs } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { isMainInstance, type Module } from '../types.ts';
@@ -44,7 +45,7 @@ export const hostDiskModule: Module<HostDiskSection> = {
     const tick = () => {
       if (running) return;
       running = true;
-      monitor.check().catch(error => { context.fail(error); }).finally(() => { running = false; });
+      measureTask('check-host-resources', () => monitor.check()).catch(error => { context.fail(error); }).finally(() => { running = false; });
     };
     const timer = setInterval(tick, config.intervalMinutes * 60_000);
     timer.unref?.();

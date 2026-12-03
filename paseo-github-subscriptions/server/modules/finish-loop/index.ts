@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -297,10 +298,10 @@ export const finishLoopModule: Module = {
         await save();
       });
     });
-    const timer = setInterval(() => queue(async () => {
+    const timer = setInterval(() => queue(() => measureTask('sweep-finish-loops', async () => {
       sweep();
       if (needsSave) await save();
-    }), WINDOW_SWEEP_MS);
+    })), WINDOW_SWEEP_MS);
     timer.unref?.();
     return async () => {
       remove();

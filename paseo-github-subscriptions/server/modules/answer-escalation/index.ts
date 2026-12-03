@@ -22,6 +22,7 @@ export const escalationModule: Module<EscalationSection> = {
   id: 'answer.escalation',
   label: '升级通知',
   defaultEnabled: false,
+  backgroundHooks: ['agent.permission.before', 'agent.permission.after', 'agent.turn.after', 'workspace.create.after'],
   appliesTo: isMainInstance,
   config: { section: 'escalation', spec: { schema: EscalationSectionSchema, fallback: ESCALATION_FALLBACK } },
   register(context) {

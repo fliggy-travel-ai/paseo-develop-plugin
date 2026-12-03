@@ -119,6 +119,7 @@ export const taskOverviewSessionsModule: Module<TaskOverviewSessionsSection> = {
   id: 'taskOverview.sessions',
   label: '任务概览：会话事实采集',
   defaultEnabled: true,
+  backgroundHooks: ['agent.turn.after'],
   appliesTo: isMainInstance,
   config: { section: 'taskOverviewSessions', spec: { schema: TaskOverviewSessionsSectionSchema, fallback: TASK_OVERVIEW_SESSIONS_FALLBACK } },
   register(context) {

@@ -1,3 +1,4 @@
+import { measureTask } from '../core/call-timing.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
@@ -471,7 +472,7 @@ export function createCloudSession(connect: () => Promise<Daemon> = connectLocal
     for (const q of queues.values()) unackedMessages += q.items.length;
     return { enabled: true, onlineSessions: sessions.size, unackedMessages };
   };
-  const sweepTimer = options.sweepIntervalMs === 0 ? undefined : setInterval(sweep, options.sweepIntervalMs ?? 60_000);
+  const sweepTimer = options.sweepIntervalMs === 0 ? undefined : setInterval(() => { void measureTask('sweep-cloud-sessions', sweep); }, options.sweepIntervalMs ?? 60_000);
   sweepTimer?.unref?.();
   const flush = async () => { await Promise.allSettled([...imports]); await saving; await contactSaving; };
   return { provider, ensure, push, poll, ack, mcp, notify, resolve, reportEnded, touch, sweep, flush, status, epoch, dispose() { clearInterval(sweepTimer); sessions.clear(); requests.clear(); importedClouds.clear(); workspaceReservations.clear(); for (const q of queues.values()) for (const wake of q.waiters) wake(); queues.clear(); } };

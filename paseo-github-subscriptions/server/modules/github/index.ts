@@ -10,6 +10,7 @@ export const githubModule: Module = {
   id: 'github',
   label: 'GitHub 订阅',
   defaultEnabled: true,
+  backgroundHooks: ['agent.archive.after'],
   appliesTo: isMainInstance,
   register(context) {
     const { server } = context;

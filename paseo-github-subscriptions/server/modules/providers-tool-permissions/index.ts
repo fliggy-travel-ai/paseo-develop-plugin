@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { isMainInstance, type Module } from '../types.ts';
 import { ToolPermissionRuntime, type PermissionAgent } from './runtime.ts';
 
@@ -5,6 +6,7 @@ export const toolPermissionsModule: Module = {
   id: 'providers.toolPermissions',
   label: '工具权限自动批准',
   defaultEnabled: true,
+  backgroundHooks: ['agent.permission.before'],
   appliesTo: isMainInstance,
   register({ server, services }) {
     const runtime = new ToolPermissionRuntime({
@@ -38,7 +40,7 @@ export const toolPermissionsModule: Module = {
       console.error('[工具权限自动批准] 无法读取待批准请求，稍后重试');
     });
     const remove = server.addHook('agent.permission.before', async () => { await scan(); });
-    const timer = setInterval(() => { void scan(); }, 5000);
+    const timer = setInterval(() => { void measureTask('scan-permissions', scan); }, 5000);
     timer.unref();
     void scan();
     return async () => {

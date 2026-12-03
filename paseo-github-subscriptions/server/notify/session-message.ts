@@ -8,6 +8,7 @@ const EVENT_NAMES: Record<EventName, string> = {
   bg_cmd_done: '命令执行结束', background_resumed: '后台续跑结束', subagent_done: '子会话结束',
   new_project: '新项目', new_workspace: '新工作区', test: '测试', main_finalized: '主会话收尾',
   main_migration_planned: '主会话换号计划', main_migrated: '主会话换号', lb_exception: '换号异常', capacity: '容量',
+  host_compatibility: '宿主 Paseo 兼容性告警',
 };
 
 function inline(value: unknown): string {
@@ -55,7 +56,7 @@ function memberMessage(notice: Notice, options: MessageOptions): string {
   const need = inline(extra.needId ?? data.needId ?? data.issue) || (notice.agentId ? inline(options.needOf?.(notice.agentId)) : '');
   const title = inline(notice.title || extra.workspaceTitle || data.title || data.projectDisplayName);
   const subject = [title ? `「${title}」` : !need && (notice.agentId || data.agentId || data.oldAgentId) ? '会话' : '', need ? `需求 ${/^\d+$/.test(need) ? '#' : ''}${need}` : ''].filter(Boolean).join(' · ');
-  const source = [EVENT_NAMES[notice.event] ?? notice.event, subject, inline(notice.machine)].filter(Boolean).join(' · ');
+  const source = [EVENT_NAMES[notice.event] ?? notice.event, subject, inline(notice.event === 'host_compatibility' ? data.machine : notice.machine)].filter(Boolean).join(' · ');
   const ref = { agentId: notice.agentId || data.agentId, serverId: extra.serverId ?? options.sourceServerId };
   const correlation = options.heading === '升级通知' ? (extra.correlationKey ?? notice.key) : undefined;
   let instruction: string;
@@ -93,6 +94,9 @@ function memberMessage(notice: Notice, options: MessageOptions): string {
     case 'main_finalized':
       instruction = data.ok === false ? `${clipped(data.reason, 100) || '收尾失败'}，请检查后续步骤` : '收尾完成，请更新巡检名单和工单';
       metadata = { ...ref, correlationKey: correlation };
+      break;
+    case 'host_compatibility':
+      instruction = `宿主 ${inline(data.previousVersion)} → ${inline(data.hostVersion)}，插件 SDK ${inline(data.sdkVersion)} · ${data.protocolFailure ? '发现协议校验失败 · ' : ''}请核对本机额度、跨主机额度和会话事件的协议兼容性`;
       break;
     case 'main_migration_planned':
     case 'main_migrated':

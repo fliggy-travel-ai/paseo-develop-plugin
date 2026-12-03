@@ -3,6 +3,7 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import type { ResolvedInstance } from '../../shared/instances.ts';
 import { modulesStatus, type ModulesSnapshot, type ModuleStatus } from '../../shared/modules.ts';
 import type { LoadedMachineConfig, SectionSpec } from './machine-config.ts';
+import { CallTiming, moduleTiming } from './call-timing.ts';
 
 /**
  * 模块框架。
@@ -48,6 +49,8 @@ export interface ModuleDefinition<Config, Services> {
   readonly config?: { readonly section: string; readonly spec: SectionSpec<Config> };
   /** 自定义脱敏；默认用 summarizeError。 */
   redact?(error: unknown): string;
+  /** 只列出 Paseo 用 emit 分发且不消费返回值的观测钩子。 */
+  readonly backgroundHooks?: readonly Parameters<PluginServerContext['addHook']>[0][];
   register(context: ModuleContext<Config, Services>): void | Cleanup;
 }
 
@@ -92,7 +95,7 @@ export function summarizeError(error: unknown): string {
   return text.length > 300 ? `${text.slice(0, 299)}…` : text || '未知错误';
 }
 
-interface Entry { id: string; label: string; state: ModuleStatus['state']; reason?: string; lastUncaught?: { at: string; summary: string }; alert?: () => string | null; redact: (error: unknown) => string; cleanup?: Cleanup }
+interface Entry { id: string; label: string; state: ModuleStatus['state']; reason?: string; lastUncaught?: { at: string; summary: string }; alert?: () => string | null; redact: (error: unknown) => string; cleanup?: Cleanup; timing: CallTiming }
 
 /** 运行中模块的告警。读取出错时不返回告警，只写日志，不影响 modules.status。 */
 function readAlert(entry: Entry, log: (line: string) => void): string | null {
@@ -109,7 +112,12 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
   const entries: Entry[] = [];
   const byId = new Map<string, Entry>();
   const currentModule = () => storage.getStore()?.moduleId ?? null;
-  const runInModule = <T>(id: string, operation: () => T): T => storage.run({ moduleId: id }, operation);
+  const runInModule = <T>(id: string, operation: () => T): T => storage.run({ moduleId: id }, () => {
+    const entry = byId.get(id);
+    return entry ? moduleTiming.run(entry.timing, operation) : operation();
+  });
+  const observers = new Set<Promise<unknown>>();
+  let stopping = false;
 
   const onUncaught = (kind: string) => (error: unknown) => {
     const entry = byId.get(currentModule() ?? '');
@@ -128,7 +136,8 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
     modules: entries.map(entry => {
       const { id, label, state, reason, lastUncaught } = entry;
       const alert = readAlert(entry, log);
-      return { id, label, state, ...(reason ? { reason } : {}), ...(lastUncaught ? { lastUncaught } : {}), ...(alert ? { alert } : {}) };
+      const lastSlowCall = entry.timing.lastSlowCall;
+      return { id, label, state, ...(reason ? { reason } : {}), ...(lastUncaught ? { lastUncaught } : {}), ...(alert ? { alert } : {}), ...(lastSlowCall ? { lastSlowCall } : {}) };
     }),
   });
   options.server.handle(modulesStatus, async () => snapshot());
@@ -140,11 +149,13 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
     runInModule,
     dispose() {
       disposed ??= (async () => {
+        stopping = true;
         for (const entry of [...entries].reverse()) {
           if (!entry.cleanup) continue;
           try { await runInModule(entry.id, entry.cleanup); }
           catch (error) { log(`${entry.label}清理失败：${entry.redact(error)}`); }
         }
+        await Promise.allSettled(observers);
         proc.off('unhandledRejection', onRejection);
         proc.off('uncaughtException', onException);
       })();
@@ -156,7 +167,8 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
 
   for (const definition of definitions) {
     if (!definition.appliesTo(options.instance)) continue;
-    const entry: Entry = { id: definition.id, label: definition.label, state: 'off', redact: error => definition.redact ? definition.redact(error) : summarizeError(error) };
+    const timing = new CallTiming(call => log(`[开发自动化] ${definition.id} 慢${call.kind === 'hook' ? '钩子' : '任务'} ${call.name} ${call.durationMs}ms`), now);
+    const entry: Entry = { id: definition.id, label: definition.label, state: 'off', timing, redact: error => definition.redact ? definition.redact(error) : summarizeError(error) };
     entries.push(entry);
     byId.set(entry.id, entry);
     const switched = options.machine.modules[definition.id];
@@ -170,10 +182,20 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
       if (!section.ok) { entry.state = 'error'; entry.reason = section.error; continue; }
       config = section.value;
     }
+    const observeHook = (name: string, operation: () => unknown) => {
+      if (stopping) return;
+      const work = new Promise<void>(resolve => { setImmediate(resolve); })
+        .then(() => {
+          if (!stopping) return runInModule(entry.id, () => timing.run('hook', name, operation));
+        })
+        .catch(error => log(`[开发自动化] ${entry.id} ${name} 处理失败：${entry.redact(error)}`))
+        .finally(() => observers.delete(work));
+      observers.add(work);
+    };
     try {
       const cleanup = runInModule(definition.id, () => definition.register({
         id: definition.id,
-        server: scopedServer(options.server, operation => runInModule(definition.id, operation)),
+        server: scopedServer(options.server, operation => runInModule(definition.id, operation), timing, observeHook, new Set(definition.backgroundHooks)),
         instance: options.instance, config, machine: options.machine, services: options.services,
         stateDirectory: options.stateDirectory, baseDirectory: options.baseDirectory,
         fail: error => { entry.state = 'error'; entry.reason = entry.redact(error); },
@@ -193,15 +215,19 @@ export function startModules<Services>(definitions: readonly ModuleDefinition<an
 
 type Wrap = <T>(operation: () => T) => T;
 
-/** 包一层服务端上下文：回调在模块上下文中运行，其余行为不变。 */
-function scopedServer(server: PluginServerContext, wrap: Wrap): PluginServerContext {
+/** 包一层服务端上下文，使回调在模块上下文中运行。 */
+function scopedServer(server: PluginServerContext, wrap: Wrap, timing: CallTiming, observe: (name: string, operation: () => unknown) => void, background: ReadonlySet<string>): PluginServerContext {
   const callback = <F extends (...args: never[]) => unknown>(fn: F): F => ((...args: Parameters<F>) => wrap(() => fn(...args))) as F;
+  const hook = (name: string, fn: (...args: never[]) => unknown) =>
+    (...args: never[]) => background.has(name)
+      ? observe(name, () => fn(...args))
+      : wrap(() => timing.run('hook', name, () => fn(...args)));
   const scoped: Partial<PluginServerContext> = {
     // 0.17 起 handle 有 RPC 和订阅两个重载，联合签名无法直接转发，按目标上下文的原签名整体强转。
     handle: ((contract: never, handler: never) => server.handle(contract, callback(handler))) as PluginServerContext['handle'],
-    addHook: ((name: never, handler: never) => server.addHook(name, callback(handler as (...args: never[]) => unknown) as never)) as PluginServerContext['addHook'],
-    on: ((name: never, handler: never) => server.on(name, callback(handler as (...args: never[]) => unknown) as never)) as PluginServerContext['on'],
-    before: ((name: never, handler: never) => server.before(name, callback(handler as (...args: never[]) => unknown) as never)) as PluginServerContext['before'],
+    addHook: ((name: never, handler: never) => server.addHook(name, hook(name, handler) as never)) as PluginServerContext['addHook'],
+    on: ((name: never, handler: never) => server.on(name, hook(name, handler) as never)) as PluginServerContext['on'],
+    before: ((name: never, handler: never) => server.before(name, hook(name, handler) as never)) as PluginServerContext['before'],
     registerProvider: provider => {
       const wrapped = { ...provider } as Record<string, unknown>;
       for (const key of ['connect', 'status', 'getCatalogCacheKey'] as const) {

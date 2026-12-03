@@ -1,3 +1,4 @@
+import { measureTask } from '../../core/call-timing.ts';
 import { join } from 'node:path';
 import { createPaseoApi } from '@getpaseo/client';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
@@ -166,14 +167,14 @@ export class ForwardRuntime {
     };
     // Antigravity 子会话本轮外续跑静默后，告诉主会话（不给子会话发续接）。
     const outOfTurn = new OutOfTurnTracker({
-      report: (report: OutOfTurnReport) => run(async () => {
+      report: (report: OutOfTurnReport) => run(() => measureTask('deliver-out-of-turn-event', async () => {
         if (attempt.cancelled) return;
         const target = config.children[report.agentId];
         if (!target) return;
         const data = { message: '子会话后台续跑已结束', ...report };
         await engine.enqueue('background_resumed', report.agentId, data, `out-of-turn:${report.agentId}:${report.firstAt}`, target);
         await engine.tick();
-      }),
+      })),
     });
     this.outOfTurn = outOfTurn;
     const childQuestion = async (agent: { id: string }, request: { id: string }) => {
@@ -182,9 +183,11 @@ export class ForwardRuntime {
     };
 
     attempt.add(server.addHook('agent.permission.before', async e => {
+      if (attempt.cancelled) return;
       await engine.serial(async () => { await refreshRoles(); updateAgent(e.agent as never); await childQuestion(e.agent, e.request as never); await engine.tick(); });
     }));
     attempt.add(server.addHook('agent.permission.after', async e => {
+      if (attempt.cancelled) return;
       await engine.serial(async () => {
         await refreshRoles(); updateAgent(e.agent as never);
         if (config.children[e.agent.id]) await engine.resolved(e.agent.id, e.requestId, e.resolution, false);
@@ -192,6 +195,7 @@ export class ForwardRuntime {
       });
     }));
     attempt.add(server.addHook('agent.turn.after', async e => {
+      if (attempt.cancelled) return;
       await engine.serial(async () => {
         await refreshRoles(); updateAgent(e.agent as never);
         const target = config.children[e.agent.id];
@@ -255,7 +259,7 @@ export class ForwardRuntime {
         });
       },
     }));
-    const timer = setInterval(() => run(async () => { await engine.tick(); }), 1000);
+    const timer = setInterval(() => run(() => measureTask('deliver-child-events', () => engine.tick())), 1000);
     attempt.add(() => clearInterval(timer));
     this.log('已启动');
   }

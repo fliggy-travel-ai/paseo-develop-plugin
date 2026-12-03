@@ -1,3 +1,4 @@
+import { measureTask } from './core/call-timing.ts';
 import { createHash } from 'node:crypto';
 import type { PaseoAgent, PaseoApi } from '@getpaseo/client';
 import type { createHostClient } from '@getpaseo/client/node';
@@ -42,7 +43,7 @@ export class Runtime {
     await this.refreshConfig();
     if (this.controller.signal.aborted) return;
     this.watchIdleAgents();
-    this.interval = setInterval(() => { void this.poll(); }, 60_000);
+    this.interval = setInterval(() => { void measureTask('poll-github', () => this.poll()); }, 60_000);
     this.interval.unref();
     void this.poll();
   }

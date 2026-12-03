@@ -20,6 +20,7 @@ import { dispatchFinalizeModule } from './dispatch-finalize/index.ts';
 import { heartbeatsModule } from './heartbeats/index.ts';
 import { scheduleWorkspacesModule } from './schedule-workspaces/index.ts';
 import { hostDiskModule } from './ops-host-disk/index.ts';
+import { hostCompatibilityModule } from './ops-host-compatibility/index.ts';
 import { finishLoopModule } from './finish-loop/index.ts';
 import { workspaceStatusModule } from './workspace-status/index.ts';
 import { taskOverviewSessionsModule } from './task-overview-sessions/index.ts';
@@ -52,6 +53,7 @@ export const MODULES: readonly Module<any>[] = [
   heartbeatsModule,
   scheduleWorkspacesModule,
   hostDiskModule,
+  hostCompatibilityModule,
   finishLoopModule,
   workspaceStatusModule,
   taskOverviewSessionsModule,
