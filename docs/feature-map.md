@@ -33,10 +33,10 @@
 
 ## `github` · GitHub 订阅
 
-- **功能**　让本机会话订阅 Issue、PR 或仓库，在会话空闲时接收事件，并使用会话工具发评论。
+- **功能**　让本机会话订阅 Issue、PR 或仓库，空闲时接收事件，已验证的 Codex 账号可在工具之间同轮接收，并可使用会话工具发评论。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/github/index.ts)、[送达](../paseo-github-subscriptions/server/delivery.ts)。
 - **测试**　`github-source.test.ts`、`delivery.test.ts`、`npm run test:daemon`。
-- **真机**　在测试会话触发订阅事件。影子模式核对记录。实发模式分别在短命令和长命令期间触发，确认命令正常退出，轮次空闲后按发送编号读回一次。
+- **真机**　在测试会话触发订阅事件。影子模式核对记录。实发模式分别在短命令和长命令期间触发，确认命令正常退出，并在工具间或轮次空闲时按发送编号读回一次。
 - **配置**　默认开。订阅和影子模式在插件控制台设置。
 - **已知问题**　送达以本机订阅会话为目标。派发、影子模式和同步限制见[事件与送达](../paseo-github-subscriptions/README.md#事件与送达)和[排队与重启规则](../paseo-github-subscriptions/docs/github-delivery.md)。
 

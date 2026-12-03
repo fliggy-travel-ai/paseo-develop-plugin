@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { PaseoAgentHandle, PaseoApi } from '@getpaseo/client';
+import type { PaseoAgentHandle, PaseoAgentTimelineSubscription, PaseoApi } from '@getpaseo/client';
 import type { GithubEvent, Subscription } from '../shared/model.ts';
 import { providerPolicy } from '../shared/provider-policy.ts';
 import { questionRequest } from './notify/routing.ts';
@@ -115,6 +115,8 @@ export const TOOL_HOLD = '会话正在执行工具调用，调用结束后按顺
 export const TURN_HOLD = '会话仍在运行，本轮结束后按顺序送达';
 export const STATE_HOLD = '无法确认会话或工具状态，保留待送达记录';
 export const CONFIRM_HOLD = '守护进程已接收，等待时间线确认';
+// 按 MacBook 上 Paseo 0.18.2 的实测结果登记完整 Provider ID。
+const inTurnProviders = new Set(['codex-2']);
 
 /**
  * 判断整轮中是否还有没结束的工具调用。同一调用以 callId 关联，取最后状态。
@@ -133,8 +135,10 @@ async function busyReason(handle: PaseoAgentHandle, turnId: string | undefined) 
     const page = await handle.timeline.refetch({ direction: 'tail', limit: 1, wholeTurns: true });
     if (page.reset || page.gap || page.hasNewer || page.agent?.activeTurn?.turnId !== turnId ||
         !page.entries.some(entry => entry.turnId === turnId)) return STATE_HOLD;
+    if (awaitingQuestion(page.agent)) return QUESTION_HOLD;
     const items = page.entries.filter(entry => !entry.turnId || entry.turnId === turnId).map(entry => entry.item);
-    return toolCallRunning(items) ? TOOL_HOLD : TURN_HOLD;
+    if (toolCallRunning(items)) return TOOL_HOLD;
+    return page.agent.pendingPermissions?.length ? STATE_HOLD : TURN_HOLD;
   } catch {
     return STATE_HOLD;
   }
@@ -165,6 +169,7 @@ export class Dispatcher {
   private cycle: Promise<void> | null = null;
   private requested = false;
   private signal?: AbortSignal;
+  private toolUpdates = new Map<string, PaseoAgentTimelineSubscription>();
   constructor(storage: Storage, paseo: PaseoApi, redact: (error: unknown) => string, signal?: AbortSignal) {
     this.storage = storage;
     this.paseo = paseo;
@@ -178,12 +183,22 @@ export class Dispatcher {
     return this.cycle;
   }
 
-  async stop() { await this.cycle; }
+  async stop() {
+    await this.cycle;
+    await Promise.allSettled([...this.toolUpdates.values()].map(subscription => subscription.release()));
+    this.toolUpdates.clear();
+  }
 
   private async drain() {
     while (this.requested && !this.signal?.aborted) {
       this.requested = false;
       await this.sendPending();
+      const pending = new Set(this.storage.state.deliveries.filter(delivery => delivery.status === 'pending').map(delivery => delivery.agentId));
+      for (const [agentId, subscription] of this.toolUpdates) {
+        if (pending.has(agentId) && this.storage.state.preferences.enabled && !this.storage.state.preferences.shadow) continue;
+        this.toolUpdates.delete(agentId);
+        await subscription.release().catch(() => {});
+      }
     }
   }
 
@@ -221,6 +236,8 @@ export class Dispatcher {
           continue;
         }
         const agent = current.agent;
+        const policy = providerPolicy(this.storage.state.preferences.providerPolicies, agent.provider);
+        const inTurn = inTurnProviders.has(agent.provider) && policy !== 'queue';
         const activeEvents = candidate.events.filter(event => this.storage.state.subscriptions.some(subscription => subscription.agentId === candidate.agentId && matches(subscription, event)));
         if (!activeEvents.length) {
           await this.finish(candidate, 'skipped', '事件对应的订阅已取消');
@@ -247,22 +264,27 @@ export class Dispatcher {
           if (!replacement) continue;
           candidate = replacement;
         }
+        if (inTurn && agent.status === 'running') this.watchTools(handle);
         if (awaitingQuestion(agent)) {
           held.set(candidate.agentId, QUESTION_HOLD);
           await this.hold(candidate, QUESTION_HOLD);
           continue;
         }
+        // 同一发送编号在恢复时按安全队列提交。守护进程会拒绝有不同发送指纹的已登记请求。
+        let behavior: 'queue' | 'steer' = 'queue';
         if (agent.status === 'initializing' || agent.status === 'running' || agent.activeTurn) {
           const reason = await busyReason(handle, agent.activeTurn?.turnId);
-          const canSteer = agent.capabilities.supportsSteer === true;
-          if (since === undefined && reason === TURN_HOLD && !canSteer &&
-              providerPolicy(this.storage.state.preferences.providerPolicies, agent.provider) === 'skip') {
-            await this.finish(candidate, 'skipped', '提供方未确认支持 steer，按设置跳过当前事件');
+          if (since === undefined && agent.status === 'running' && reason === TURN_HOLD && !agent.pendingPermissions?.length && inTurn) {
+            behavior = 'steer';
           } else {
-            held.set(candidate.agentId, reason);
-            await this.hold(candidate, reason);
+            if (since === undefined && reason === TURN_HOLD && !agent.pendingPermissions?.length && policy === 'skip') {
+              await this.finish(candidate, 'skipped', '提供方未通过同轮插话验证，按设置跳过当前事件');
+            } else {
+              held.set(candidate.agentId, reason);
+              await this.hold(candidate, reason);
+            }
+            continue;
           }
-          continue;
         }
         if (this.signal?.aborted || this.storage.state.preferences.shadow || !this.storage.state.preferences.enabled) return;
         if (this.storage.state.deliveries.find(delivery => delivery.id === candidate.id)?.status !== 'pending') continue;
@@ -273,7 +295,7 @@ export class Dispatcher {
         });
         if (this.signal?.aborted || this.storage.state.preferences.shadow || !this.storage.state.preferences.enabled) return;
         if (this.storage.state.deliveries.find(delivery => delivery.id === candidate.id)?.status !== 'pending') continue;
-        await handle.send(candidate.text, { activeTurnBehavior: 'queue', messageId: candidate.id });
+        await handle.send(candidate.text, { activeTurnBehavior: behavior, messageId: candidate.id });
         if (await confirmed(handle, candidate, sendStartedAt)) {
           await this.finish(candidate, 'delivered', null);
         } else {
@@ -298,6 +320,22 @@ export class Dispatcher {
         }
       }
     }
+  }
+
+  private watchTools(handle: PaseoAgentHandle) {
+    if (this.toolUpdates.has(handle.id)) return;
+    const wake = () => { void this.flush().catch(error => { console.error('GitHub 订阅补送失败：', this.redact(error)); }); };
+    const subscription = handle.timeline.subscribe(({ event }) => {
+      if (event.type === 'error') this.toolUpdates.delete(handle.id);
+      if (event.type === 'subscription_restored' || event.type === 'permission_resolved' ||
+          (event.type === 'timeline' && event.item.type === 'tool_call' && event.item.status !== 'running')) wake();
+    });
+    this.toolUpdates.set(handle.id, subscription);
+    void subscription.ready.then(() => {
+      if (this.toolUpdates.get(handle.id) === subscription && !this.signal?.aborted) wake();
+    }, () => {
+      if (this.toolUpdates.get(handle.id) === subscription) this.toolUpdates.delete(handle.id);
+    });
   }
 
   private async hold(candidate: PendingDelivery, reason: string) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PaseoApi } from '@getpaseo/client';
+import type { PaseoAgentTimelineEvent, PaseoApi } from '@getpaseo/client';
 import type { GithubEvent, Subscription } from '../shared/model.ts';
 import { acceptBatch, Dispatcher, matches, messageFor, CONFIRM_HOLD, QUESTION_HOLD, STATE_HOLD, TOOL_HOLD, TURN_HOLD, toolCallRunning } from '../server/delivery.ts';
 import { Storage } from '../server/storage.ts';
@@ -31,6 +31,7 @@ function daemon(options: {
   send?: (text: string, input: SendOptions) => unknown; refresh?: () => Promise<void>;
   pending?: () => { kind: string }[]; tail?: () => unknown[]; tailError?: Error;
   messages?: Map<string, Array<{ clientMessageId: string; text: string }>>;
+  observe?: (handler: (event: PaseoAgentTimelineEvent) => void) => () => void;
 } = {}) {
   const messages = options.messages ?? new Map<string, Array<{ clientMessageId: string; text: string }>>();
   const snapshot = () => {
@@ -40,14 +41,21 @@ function daemon(options: {
       activeTurn: status === 'running' ? { turnId: 'active-turn' } : null, capabilities: {}, pendingPermissions: pending };
   };
   return { agents: { ref: (agentId: string) => ({
+    id: agentId,
     refresh: async () => { await options.refresh?.(); return { agent: snapshot() }; },
-    timeline: { refetch: async ({ wholeTurns, limit }: { wholeTurns?: boolean; limit: number }) => {
-      if (options.tailError) throw options.tailError;
-      const items = wholeTurns ? options.tail?.() ?? [{ type: 'reasoning' }]
-        : (messages.get(agentId) ?? []).map(message => ({ type: 'user_message', ...message }));
-      return { agent: wholeTurns ? snapshot() : null, hasOlder: false, entries: items.slice(wholeTurns ? 0 : -limit)
-        .map(item => ({ item, turnId: 'active-turn', timestamp: new Date().toISOString() })) };
-    } },
+    timeline: {
+      refetch: async ({ wholeTurns, limit }: { wholeTurns?: boolean; limit: number }) => {
+        if (options.tailError) throw options.tailError;
+        const items = wholeTurns ? options.tail?.() ?? [{ type: 'reasoning' }]
+          : (messages.get(agentId) ?? []).map(message => ({ type: 'user_message', ...message }));
+        return { agent: wholeTurns ? snapshot() : null, hasOlder: false, entries: items.slice(wholeTurns ? 0 : -limit)
+          .map(item => ({ item, turnId: 'active-turn', timestamp: new Date().toISOString() })) };
+      },
+      subscribe: (handler: (event: PaseoAgentTimelineEvent) => void) => {
+        const release = options.observe?.(handler);
+        return { ready: Promise.resolve(), release: async () => release?.() };
+      },
+    },
     send: async (text: string, input: SendOptions) => {
       const received = options.send?.(text, input);
       if (options.sendError) throw options.sendError;
@@ -440,6 +448,52 @@ for (const [command, extraEntries] of [['短命令', 0], ['长命令', 21]] as c
     assert.ok(storage.state.deliveries.every(delivery => delivery.status === 'delivered'));
   }));
 }
+
+test('实测名单内的 Codex 命令结束时自动同轮补送，期间保留队列', () => fixture(async storage => {
+  await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
+  await acceptBatch(storage, [event()], {}, at);
+  const calls = [{ type: 'tool_call', callId: 'first-shell', status: 'running' }];
+  let notify: ((event: PaseoAgentTimelineEvent) => void) | undefined;
+  let released = false;
+  const sent: SendOptions[] = [];
+  let onSend = () => {};
+  const sentOnce = new Promise<void>(resolve => { onSend = resolve; });
+  const dispatcher = new Dispatcher(storage, daemon({
+    provider: 'codex-2', status: 'running', tail: () => calls,
+    observe: handler => { notify = handler; return () => { released = true; }; },
+    send: (_text, options) => { sent.push(options); onSend(); },
+  }), String);
+  await dispatcher.flush();
+  assert.equal(storage.state.deliveries[0].error, TOOL_HOLD);
+  assert.equal(sent.length, 0);
+  calls[0].status = 'completed';
+  notify?.({ agentId: 'agent-one', event: { type: 'timeline', item: calls[0], turnId: 'active-turn' } } as PaseoAgentTimelineEvent);
+  await sentOnce;
+  await dispatcher.flush();
+  assert.deepEqual(sent, [{ activeTurnBehavior: 'steer', messageId: storage.state.deliveries[0].id }]);
+  assert.equal(storage.state.deliveries[0].status, 'delivered');
+  assert.equal(released, true);
+
+  calls.push({ type: 'tool_call', callId: 'next-shell', status: 'running' });
+  await acceptBatch(storage, [event('next')], {}, at);
+  await dispatcher.flush();
+  assert.equal(storage.state.deliveries[1].error, TOOL_HOLD);
+  assert.equal(sent.length, 1);
+  await dispatcher.stop();
+}));
+
+test('其他账号和已选择本轮结束后送达的 Codex 在整轮结束前保留队列', () => fixture(async storage => {
+  await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });
+  await acceptBatch(storage, [event()], {}, at);
+  const send = () => assert.fail('会话还在运行');
+  for (const provider of ['codex', 'codex-4', 'claude', 'antigravity-cy517']) {
+    await new Dispatcher(storage, daemon({ provider, status: 'running', send }), String).flush();
+    assert.equal(storage.state.deliveries[0].error, TURN_HOLD);
+  }
+  await storage.mutate(state => { state.preferences.providerPolicies.codex = 'queue'; });
+  await new Dispatcher(storage, daemon({ provider: 'codex-2', status: 'running', send }), String).flush();
+  assert.equal(storage.state.deliveries[0].error, TURN_HOLD);
+}));
 
 test('会话或完整轮次读不到时保留待送达，读取恢复并空闲后补送', () => fixture(async storage => {
   await storage.mutate(state => { state.preferences.shadow = false; state.subscriptions = [subscription()]; });

@@ -1406,6 +1406,7 @@ function GithubConfigDrawer() {
       </View>
 
       <SectionTitle>会话忙时策略</SectionTitle>
+      <Text style={s.small}>工具间补送只用于已验证的 codex-2。其他账号等本轮结束。命令执行期间的推送先排队。</Text>
       {(['claude', 'codex', 'opencode'] as const).map(provider => {
         const current = providerPolicy(draft.providerPolicies, provider);
         return (
@@ -1413,6 +1414,7 @@ function GithubConfigDrawer() {
             <Text style={s.mono}>{provider}</Text>
             <Segmented
               options={[
+                ...(provider === 'codex' ? [{ value: 'interrupt' as const, label: '工具间补送' }] : []),
                 { value: 'queue', label: '本轮结束后' },
                 { value: 'skip', label: '跳过本轮' },
               ]}
