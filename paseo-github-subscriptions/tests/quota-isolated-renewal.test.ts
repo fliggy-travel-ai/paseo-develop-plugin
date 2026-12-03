@@ -7,8 +7,8 @@ import { initializeIsolatedLogin } from '../server/modules/usage-claude-accounts
 
 // 被测函数在预算剩下四分之一（最多 300 毫秒）时开始停止子进程：预算 1000 毫秒时，750 毫秒就停止。
 // 完整检查并行跑很多测试时，假启动器可能 750 毫秒内还没写出标记文件或装好信号处理，测试随负载失败。
-// 用 3000 毫秒，给子进程启动留约 2.7 秒。
-const BUDGET = 3000;
+// MacBook 的 Node 26.13.0 启动子进程实测需约 4 秒。给夹具启动留出余量。
+const BUDGET = 7000;
 
 function fixture(source: string) {
   const directory = mkdtempSync(join(tmpdir(), 'isolated-login-'));
@@ -51,7 +51,7 @@ test('错误应答、提前退出、错误退出和意外模型输出不能视�
   ];
   for (const response of responses) {
     const fake = fixture(`process.stdin.once('data', () => { ${response} });`);
-    try { assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, 1000), false); }
+    try { assert.equal(await initializeIsolatedLogin(fake.command, fake.directory, BUDGET), false); }
     finally { fake.close(); }
   }
 });
