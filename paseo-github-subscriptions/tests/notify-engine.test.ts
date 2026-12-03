@@ -109,7 +109,7 @@ test('提问结束时通知页面记录；已送达但不再等待的提问在�
 test('跨主机转发只按 shell 命令判定，提交说明和普通输出中的复盘只记录', async () => {
   const { e, sent, audit } = fixture();
   const target = { agentId: 'main', serverId: 'other-host' };
-  const output = '说明：请复盘；' + '输出'.repeat(32_000);
+  const output = '开头说明：请复盘；' + '输出'.repeat(32_000) + '最后一行诊断';
   const shell = (command: string) => ({ callId: command.length.toString(), status: 'failed', detail: { type: 'shell', command, output, exitCode: 2 } });
   await e.enqueue('error', 'child', shell('ls -d node_modules'), 'ls', target, undefined, 0);
   await e.enqueue('error', 'child', shell("cat > message <<'EOF'\n复盘说明\nEOF\ngit commit -F message && git push"), 'push', target, undefined, 0);
@@ -124,7 +124,9 @@ test('跨主机转发只按 shell 命令判定，提交说明和普通输出中�
   for (const notice of sent) {
     const detail = (notice.data as { detail: { output: string } }).detail;
     assert.equal(detail.output.length, 512);
-    assert.ok(detail.output.endsWith('…'));
+    assert.ok(detail.output.startsWith('…'));
+    assert.ok(detail.output.endsWith('最后一行诊断'));
+    assert.ok(!detail.output.includes('开头说明'));
     assert.deepEqual(notice.target, target);
   }
 });

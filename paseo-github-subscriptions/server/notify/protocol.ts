@@ -64,7 +64,7 @@ export function summarizeShellNotice(data: unknown) {
     detail: {
       type: 'shell',
       exitCode: typeof shell.detail.exitCode === 'number' ? shell.detail.exitCode : null,
-      ...(output && { output: output.length > COMMAND_OUTPUT_LIMIT ? output.slice(0, COMMAND_OUTPUT_LIMIT - 1) + '…' : output }),
+      ...(output && { output: output.length > COMMAND_OUTPUT_LIMIT ? '…' + output.slice(-(COMMAND_OUTPUT_LIMIT - 1)) : output }),
     },
   };
 }
