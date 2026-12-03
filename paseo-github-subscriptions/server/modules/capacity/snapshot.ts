@@ -1,11 +1,13 @@
 import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { capacityPeerLoad, capacityPeerLoadSchema, type CapacitySession } from '../../../shared/capacity.ts';
 import type { HostRouter } from '../../core/hosts.ts';
-import { calculate, stageTargets, targets, type Account, type Report } from './model.ts';
+import { calculate, stageTargets, targets, type Account, type Input, type Report } from './model.ts';
 import type { CapacityConfig } from './config.ts';
 import type { CapacitySamples } from './samples.ts';
 import { collectLocalLoad, type LocalLoad } from './session-load.ts';
 import { estimateCapacity, resetTime } from './stage-model.ts';
+import { exportCapacityInput } from './replay.ts';
+import type { CapacityReplay } from '../../../shared/capacity-replay.ts';
 
 interface Options {
   mapping?: Map<string, string>;
@@ -17,6 +19,7 @@ interface Options {
   load?: LocalLoad;
   warn?: (message: string) => void;
   now?: () => number;
+  capture?: (input: CapacityReplay) => void;
 }
 type Shares = Record<string, string[]>;
 
@@ -83,15 +86,21 @@ export async function snapshot(client: DaemonClient, home: string, config: Capac
     !inject && config.algorithm !== 'legacy' ? client.getProvidersSnapshot().catch(() => null) : null,
   ]);
   const now = options.now?.() ?? Date.now();
-  const legacy = local.accounts.map(account => {
+  const legacyInputs = local.accounts.map((account): Input => {
     const report = account.reportKey ? reports.reports.filter(r => (r.sourceId === sourceId || r.sourceId === 'claude')
       && r.id === `${r.sourceId}:${account.reportKey}`).sort((a, b) => Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt))[0] : undefined;
     const provider = account.provider;
-    return calculate({ provider, report: report as Report | undefined, configuredTier: config.accounts[provider]?.tier,
+    return { provider, report: report as Report | undefined, configuredTier: config.accounts[provider]?.tier,
       warmup: config.warmup.includes(provider), excluded: config.exclude.includes(provider), now, liveMaxAgeMinutes: config.liveMaxAgeMinutes,
-      paceEnabled: config.pace, agents: account.legacy });
+      paceEnabled: config.pace, agents: account.legacy };
   });
-  if (config.algorithm === 'legacy') return { ...makeSnapshot(legacy, now, 'legacy'), comparison: undefined };
+  const legacy = legacyInputs.map(calculate);
+  const replayLegacy = () => legacyInputs.map((input, index) => ({ key: local.accounts[index]!.key, input, canAdd: legacy[index]!.canAdd }));
+  if (config.algorithm === 'legacy') {
+    const result = { ...makeSnapshot(legacy, now, 'legacy'), comparison: undefined };
+    options.capture?.(exportCapacityInput({ generatedAt: result.generatedAt, algorithm: 'legacy', comparison: null }, replayLegacy()));
+    return result;
+  }
   let storageFailed = samples?.failed ?? false;
   await samples?.ready(now).catch(() => { storageFailed = true; warn?.('容量采样记录不可读，保持原文件和旧算法'); });
   const { shared, missing, shares, unobservedHosts, unresolved } = await gatherShared(hosts, local, samples?.previousShares() ?? {}, options.hostsExpected);
@@ -103,13 +112,15 @@ export async function snapshot(client: DaemonClient, home: string, config: Capac
     sessions.push(...account.sessions);
     sessionsByKey.set(account.key, sessions);
   }
-  const extended = legacy.map((account, index) => {
+  const stageInputs = legacy.map((account, index) => {
     const key = local.accounts[index]!.key;
     const sessions = uniqueSessions(sessionsByKey.get(key) ?? []);
     const missingPeer = missing.has(key);
     const history = account.tier ? samples?.history(key, account.tier, now) : undefined;
-    const stage = estimateCapacity({ account, key, sessions, now, missingPeer, ...history });
-    return { ...account, stage };
+    return { key, sessions, missingPeer, ...history };
+  });
+  const extended = legacy.map((account, index) => {
+    return { ...account, stage: estimateCapacity({ account, now, ...stageInputs[index]! }) };
   });
   if (samples && record && !storageFailed) {
     const samplesByKey = new Map<string, Parameters<CapacitySamples['record']>[1][number]>();
@@ -172,12 +183,15 @@ export async function snapshot(client: DaemonClient, home: string, config: Capac
   const usable = managedAccounts.filter(account => account.live && account.stage.fiveHour?.hoursToReset && account.stage.weekly?.hoursToReset);
   const complete = !unobservedHosts && !unresolved && !storageFailed && catalog !== null
     && managedAccounts.length > 0 && usable.length === managedAccounts.length;
-  return {
+  const result = {
     ...makeSnapshot(accounts, now, allocationAlgorithm === 'stage' ? 'stage' : 'shadow'),
     ...(allocationAlgorithm === 'stage' ? { totalCanAdd: stageTotal } : {}),
     comparison: { totalCanAdd: stageTotal, recommendedProvider, complete,
       unobservedHosts, rows },
   };
+  options.capture?.(exportCapacityInput({ generatedAt: result.generatedAt, algorithm: result.algorithm, comparison: { complete, unobservedHosts } }, replayLegacy(),
+    extended.map(({ stage }, index) => ({ input: stageInputs[index]!, result: stage }))));
+  return result;
 }
 
 function makeSnapshot<A extends Account>(accounts: A[], now: number, algorithm: CapacityConfig['algorithm']) {

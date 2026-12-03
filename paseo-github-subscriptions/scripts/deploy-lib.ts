@@ -18,7 +18,7 @@ export interface DeployOptions {
   host: string | null;
   paseo: string;
   keepBackups: number;
-  /** 重载时不因运行中会话停止；重载后给被打断的会话各发一次继续消息。 */
+  /** 有重载或试运行时，记录会话，用于重载后的恢复。 */
   resumeInterrupted: boolean;
 }
 
@@ -60,7 +60,7 @@ export function parseDeployArgs(argv: readonly string[], home: string, env: Read
     target: values.get('--target') ?? join(home, '.paseo', 'local-plugins', pluginIdFor(role)),
     reload: flags.has('--reload'), install: flags.has('--install'), dryRun: flags.has('--dry-run'),
     host: values.get('--host') ?? null, paseo: values.get('--paseo') ?? 'paseo',
-    keepBackups, resumeInterrupted: flags.has('--resume-interrupted'),
+    keepBackups, resumeInterrupted: flags.has('--reload') || flags.has('--dry-run'),
   };
 }
 
