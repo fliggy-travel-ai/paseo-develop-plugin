@@ -87,7 +87,7 @@
 
 ## `answer.quietChildren` · 子会话免提醒
 
-- **功能**　清理已处理的子会话提醒，按配置将事件转发给主会话。
+- **功能**　清理已处理的子会话提醒，按配置将事件转发给主会话。普通命令失败只记录，需接续的命令最多附 512 字符的输出末尾。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/answer-quiet-children/index.ts)。
 - **测试**　`quiet-policy.test.ts`、`quiet-resolver.test.ts`、`quiet-watchers.test.ts`。
 - **真机**　让测试子会话完成一轮并触发一次授权。核对完成提醒按规则清理，授权提醒保留。启用转发时验主会话实收。
