@@ -9,7 +9,8 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { onCapacityChange, capacityChanged } from './changes.ts';
 import { createAuditWriter } from '../../notify/audit.ts';
 import { migrate, triggerReason } from './migrate.ts';
-import { daemonMigrationPort } from './daemon-migration.ts';
+import { daemonMigrationPort, providerSwitchPort } from './daemon-migration.ts';
+import { reconcileSwitch } from './provider-switch.ts';
 import { createNotifier } from '../dispatch-finalize/notifier.ts';
 import { signature, shouldPublish, publicationKey, publicationAccount, type PublicationState } from './publisher.ts';
 import { capacitySnapshot, capacityClearReview } from '../../../shared/capacity.ts';
@@ -83,6 +84,11 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
       clearing.add(agentId);
       try {
         const { client } = await context.services.daemon.ready();
+        const attempt = journal.get(agentId)?.switch;
+        if (attempt) {
+          const result = await providerSwitchPort(client, journal).inspect(agentId, attempt);
+          if (result !== 'committed' && result !== 'missing') throw Error('请先核对派发结果或撤回排队切换');
+        }
         return await clearReview(journal, agentId, async id => (await client.fetchAgent(id))?.agent ?? null, (id, labels) => client.updateAgent(id, { labels }));
       } finally { clearing.delete(agentId); }
     });
@@ -91,7 +97,7 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
       notifier = await (deps.notifier ?? createNotifier)(context.machine, directory, { daemon: context.services.daemon, targetAlerts: context.services.main?.escalationTargets, subject: '容量和换号通知' });
       const { client } = await context.services.daemon.ready();
       const port = (deps.migrationPort ?? daemonMigrationPort)(client, context.config.migration.handoffTemplate, audit,
-        (event, body) => notifier!.send(event, event === 'lb_exception' ? { autoResume: null, trigger: null, ...body } : body, `${event}:${body.oldAgentId}:${body.reason ?? ''}:${event === 'lb_exception' && ['interrupted', 'needs_review'].includes(String(body.reason)) ? 'recovery' : randomUUID()}`), abort.signal, journal);
+        (event, body) => notifier!.send(event, event === 'lb_exception' ? { autoResume: null, trigger: null, ...body } : body, `${event}:${body.oldAgentId}:${body.reason ?? ''}:${body.switchMessageId ?? (event === 'lb_exception' && ['interrupted', 'needs_review'].includes(String(body.reason)) ? 'recovery' : randomUUID())}`), abort.signal, journal);
       const recover = async () => {
         try {
           if (!journalLoaded) { await journal.load(); journalLoaded = true; }
@@ -132,9 +138,28 @@ export function createCapacityModule(deps: { readSnapshot?: () => Promise<Snapsh
           cooldown = pruneCooldown(cooldown, Date.now());
           if (Object.keys(cooldown).length !== before) await saveCooldown();
           const mode = context.config.migration.mode;
-          if (mode === 'off') return;
-          const data = await readSnapshot();
-          const accounts: Account[] = data.accounts;
+          const switches = journal.entries().filter(([, entry]) => entry.state === 'in_progress' && entry.switch);
+          if (mode === 'off' && !switches.length) return;
+          const data = mode === 'off' ? null : await readSnapshot().catch(() => null);
+          const accounts: Account[] = data?.accounts ?? [];
+          for (const [id, record] of switches) {
+            if (stopped) return;
+            const result = await reconcileSwitch(port, journal, id, record, accounts, mode).catch(() => null);
+            if (!result || result.kind === 'pending' || result.kind === 'review') continue;
+            cooldown[id] = Date.now();
+            await saveCooldown();
+            if (result.kind === 'fallback') {
+              const agent = await port.read(id);
+              if (agent && mode === 'live') {
+                const outcome = await migrate(port, agent, accounts, mode, Date.now(), result.reason);
+                if (outcome === 'migrated') capacityChanged();
+                else if (outcome === 'ineligible' || outcome === 'no_target') {
+                  await port.notify('lb_exception', { oldAgentId: id, reason: result.reason, fallbackUnavailable: true });
+                }
+              }
+            } else if (result.kind === 'completed') capacityChanged();
+          }
+          if (!data || mode === 'off') return;
           const candidates = accounts.filter(account => triggerReason(account, Date.now()))
             .flatMap(account => account.load.agentIds.map(id => ({
               id,

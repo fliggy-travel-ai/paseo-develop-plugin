@@ -2,7 +2,9 @@ import { readFile } from 'node:fs/promises';
 import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { MAIN_PLUGIN_ID } from '../../../shared/instances.ts';
 import { issueOf } from '../dispatch-finalize/finalize.ts';
-import type { MigrationAgent, MigrationPort } from './migrate.ts';
+import type { MigrationPort } from './migrate.ts';
+import type { ProviderSwitchPort } from './provider-switch.ts';
+import type { MigrationJournal } from './journal.ts';
 
 const quota = /(?:usage.?limit|quota (?:reached|exceeded)|hit your.{0,30}limit|payment required|billing (?:issue|error)|达到限额|需要付款)/i;
 const providerPrefix = /^(?:you(?:'|’)ve hit your|usage_limit_reached|payment required|billing (?:issue|error)|\/upgrade\s+to\s+increase\s+your\s+usage\s+limit|credit balance is too low)/i;
@@ -24,7 +26,63 @@ export function classifyOutput(items: Array<{ type: string; text?: string; messa
   const working = items.some(item => (item.type === 'assistant_message' || item.type === 'reasoning') ? !!item.text?.trim() : item.type === 'tool_call' || item.type === 'todo');
   return working ? 'ok' : 'unknown';
 }
-export function daemonMigrationPort(client: DaemonClient, templatePath: string | undefined, audit: MigrationPort['audit'], notify: MigrationPort['notify'], signal: AbortSignal, journal: MigrationPort['journal']): MigrationPort {
+export function providerSwitchPort(client: DaemonClient, journal: Pick<MigrationJournal, 'saveSwitch'>): ProviderSwitchPort {
+  return {
+    prepare: async id => {
+      const host = client.getLastServerInfoMessage()?.features;
+      if (!host?.providerSwitching || !host.agentMessageQueue) return null;
+      const page = await client.fetchAgentTimeline(id, { direction: 'tail', limit: 1, timeout: 5000 });
+      if (page.gap) return null;
+      return page.entries.at(-1)?.seqEnd ?? 0;
+    },
+    submit: async (agent, attempt) => {
+      const text = [
+        '这是原地换号，继续同一主会话。先按交付流程读回会话和 Provider 切换标记。',
+        `读需求单 ${attempt.needId} 最新现状快照的「当前有效的决定和已走通的路线」，按其继续工作。`,
+      ].join('\n');
+      try {
+        const receipt = await client.switchAgentProvider(agent.id, {
+          provider: attempt.toProvider, model: agent.model, modeId: agent.currentModeId,
+          text, messageId: attempt.messageId, activeTurnBehavior: 'queue',
+        });
+        if (receipt.deliveryStatus !== 'queued') throw Error('switch_receipt_unknown');
+        return 'queued';
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AgentProviderSwitchError') return 'rejected';
+        throw error;
+      }
+    },
+    inspect: async (id, attempt) => {
+      const queue = await client.listAgentQueue(id, { timeout: 5000 });
+      const page = await client.fetchAgentTimeline(id, { direction: 'tail', limit: 100, timeout: 5000 });
+      const current = (await client.fetchAgent(id, { timeout: 5000 }))?.agent;
+      if (!current || current.archivedAt || page.gap) return 'unknown';
+      const entries = page.entries.filter(entry => entry.seqEnd > attempt.afterSeq);
+      const latestSwitch = entries.findLast(entry => entry.item.type === 'provider_switch');
+      if (latestSwitch) {
+        const marker = latestSwitch.item;
+        const ownPrompt = entries.find(entry => entry.seqStart > latestSwitch.seqEnd && entry.item.type === 'user_message');
+        if (current.provider === attempt.toProvider && marker.type === 'provider_switch' &&
+            marker.fromProvider === attempt.fromProvider && marker.toProvider === attempt.toProvider &&
+            ownPrompt?.item.type === 'user_message' && ownPrompt.item.clientMessageId === attempt.messageId) return 'committed';
+        return 'unknown';
+      }
+      if (current.provider !== attempt.fromProvider || (page.hasOlder && (entries[0]?.seqStart ?? 0) > attempt.afterSeq + 1)) return 'unknown';
+      const message = queue.items.find(item => item.id === attempt.messageId);
+      if (!message) return 'missing';
+      if (message.providerSwitch?.provider !== attempt.toProvider) return 'unknown';
+      if (message.state === 'dispatching') return 'dispatching';
+      return queue.held || message.held ? 'held' : 'queued';
+    },
+    withdraw: async (id, messageId) => {
+      const result = await client.withdrawAgentQueueItem(id, messageId, { timeout: 5000 });
+      return result.withdrawn ? 'withdrawn' : result.reason;
+    },
+    save: (id, attempt) => journal.saveSwitch(id, attempt),
+  };
+}
+
+export function daemonMigrationPort(client: DaemonClient, templatePath: string | undefined, audit: MigrationPort['audit'], notify: MigrationPort['notify'], signal: AbortSignal, journal: MigrationPort['journal'] & Pick<MigrationJournal, 'saveSwitch'>): MigrationPort {
   const delay = (ms: number) => new Promise<void>((resolve, reject) => {
     if (signal.aborted) return reject(Error('stopped'));
     const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
@@ -34,7 +92,7 @@ export function daemonMigrationPort(client: DaemonClient, templatePath: string |
   const handoffs = new Map<string, { lastUser: string; pending: unknown }>();
   const read = async (id: string) => (await client.fetchAgent(id))?.agent ?? null;
   return {
-    read, journal, continueWork: async id => { await client.sendAgentMessage(id, '迁移已取消，请继续原工作。', { activeTurnBehavior: 'steer' }); }, update: (id, labels) => client.updateAgent(id, { labels }), delay, audit, notify,
+    read, journal, switching: providerSwitchPort(client, journal), continueWork: async id => { await client.sendAgentMessage(id, '迁移已取消，请继续原工作。', { activeTurnBehavior: 'steer' }); }, update: (id, labels) => client.updateAgent(id, { labels }), delay, audit, notify,
     autoResume: async id => {
       const value = await client.invokePluginRpc(MAIN_PLUGIN_ID, 'claude-accounts.retry-status', { agentId: id, text: '' }) as { enabled?: boolean };
       if (typeof value?.enabled !== 'boolean') throw Error('resume_unavailable'); return value.enabled;

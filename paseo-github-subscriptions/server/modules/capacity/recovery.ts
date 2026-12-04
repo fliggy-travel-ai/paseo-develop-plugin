@@ -13,6 +13,7 @@ export async function recoverMigrations(journal: MigrationJournal, agents: Migra
   for (const id of ids) {
     const entry = journal.get(id);
     const agent = byId.get(id);
+    if (entry?.state === 'in_progress' && entry.switch) continue;
     if (entry?.state === 'in_progress' && entry.phase === 'locking') {
       if (!agent) { await journal.finish(id); continue; }
       if (agent.archivedAt) { await journal.finish(id); continue; }

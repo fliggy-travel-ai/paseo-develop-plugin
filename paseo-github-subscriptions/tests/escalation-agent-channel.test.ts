@@ -513,6 +513,19 @@ test('换号保留新旧会话和异常原因，新建通知省去内部路径�
   assert.doesNotMatch(workspace, /w-old|private/);
 });
 
+test('原地换号分别呈现等待答复、切换完成和回退新建', () => {
+  const data = { oldAgentId: 'a', fromProvider: 'claude', toProvider: 'claude-2', needId: '152', reason: 'five_hour' };
+  const queued = agentMessage(notice({ event: 'main_switch_queued', agentId: '', data: { ...data, waitingForAnswer: true } }));
+  assert.match(queued, /主会话切换已排队.*等提问答复后生效/);
+  assert.doesNotMatch(queued, /切换完成|newAgentId/);
+  const switched = agentMessage(notice({ event: 'main_provider_switched', agentId: '', data: { ...data, newAgentId: 'a', method: 'provider_switch' } }));
+  assert.match(switched, /主会话原地切换完成.*同一会话读回/);
+  assert.match(switched, /^method=provider_switch$/m);
+  const fallback = agentMessage(notice({ event: 'main_migrated', agentId: '', data: { ...data, newAgentId: 'b', method: 'new_session', fallbackReason: 'switch_timeout' } }));
+  assert.match(fallback, /回退到新建会话并接任/);
+  assert.match(fallback, /^fallbackReason=switch_timeout$/m);
+});
+
 test('webhook 负载不受影响：仍含原始数据、问题摘要和 paseo_agent_id', () => {
   const payload = webhookPayload(realisticAsked());
   assert.ok(payload.data && payload.questionSummary);

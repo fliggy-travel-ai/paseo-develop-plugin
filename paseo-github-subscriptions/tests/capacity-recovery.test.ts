@@ -61,7 +61,7 @@ test('新会话沿用原会话当前模式，无模式时才用默认模式', as
     cancelAgent: async () => {},
     createAgent: async (input: { modeId: string }) => { modes.push(input.modeId); return { id: 'new' }; },
   };
-  const journal = { begin: async () => {}, markStarted: async () => {}, saveResume: async () => {}, review: async () => {}, finish: async () => {} };
+  const journal = { begin: async () => {}, markStarted: async () => {}, saveResume: async () => {}, saveSwitch: async () => {}, review: async () => {}, finish: async () => {} };
   const port = daemonMigrationPort(client as never, undefined, async () => {}, async () => {}, new AbortController().signal, journal);
   await port.stop(original, 'five_hour', () => {});
   await port.create(original, 'claude-2', () => {}); mode = null;
@@ -72,7 +72,7 @@ test('周额度回退发送继续工作消息', async () => {
   const { daemonMigrationPort } = await import('../server/modules/capacity/daemon-migration.ts');
   const messages: string[] = [];
   const client = { sendAgentMessage: async (_id: string, message: string) => { messages.push(message); } };
-  const journal = { begin: async () => {}, markStarted: async () => {}, saveResume: async () => {}, review: async () => {}, finish: async () => {} };
+  const journal = { begin: async () => {}, markStarted: async () => {}, saveResume: async () => {}, saveSwitch: async () => {}, review: async () => {}, finish: async () => {} };
   const port = daemonMigrationPort(client as never, undefined, async () => {}, async () => {}, new AbortController().signal, journal);
   await port.continueWork('old'); assert.deepEqual(messages, ['迁移已取消，请继续原工作。']);
 });

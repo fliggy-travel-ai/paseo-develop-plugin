@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Account } from './model.ts';
 import { targets } from './model.ts';
+import { announceQueuedSwitch, newSwitch, releaseMigrationLease, SWITCH_TIMEOUT_MS, type ProviderSwitchPort } from './provider-switch.ts';
 
-export interface MigrationAgent { id: string; provider: string; cwd: string; workspaceId?: string; model: string | null; currentModeId?: string | null; title: string | null; archivedAt?: string | null; status?: string; labels: Record<string, string> }
+export interface MigrationAgent { id: string; provider: string; cwd: string; workspaceId?: string; model: string | null; currentModeId?: string | null; title: string | null; archivedAt?: string | null; status?: string; pendingPermissions?: ReadonlyArray<{ kind?: string }> | null; labels: Record<string, string> }
 export interface MigrationPort {
+  switching?: ProviderSwitchPort;
   read(id: string): Promise<MigrationAgent | null>;
   update(id: string, labels: Record<string, string>): Promise<void>;
   continueWork(id: string): Promise<void>;
@@ -18,7 +20,7 @@ export interface MigrationPort {
   serverId(): string;
   archive(id: string): Promise<void>;
   audit(entry: Record<string, unknown>): Promise<void>;
-  notify(event: 'main_migrated' | 'main_migration_planned' | 'lb_exception', data: Record<string, unknown>): Promise<void>;
+  notify(event: 'main_migrated' | 'main_migration_planned' | 'main_switch_queued' | 'main_switch_cancelled' | 'main_provider_switched' | 'lb_exception', data: Record<string, unknown>): Promise<void>;
   delay(ms: number): Promise<void>;
 }
 export function leaseActive(value: string | undefined, now: number): boolean {
@@ -32,7 +34,7 @@ export function triggerReason(account: Account, now: number): 'five_hour' | 'wee
   if (account.fiveHour.remainingPct <= 0 && Number.isFinite(reset) && reset > now) return 'five_hour';
   return account.weekly.remainingPct <= 5 ? 'weekly' : null;
 }
-export async function migrate(port: MigrationPort, agent: MigrationAgent, accounts: Account[], mode: 'shadow' | 'live', now = Date.now()) {
+export async function migrate(port: MigrationPort, agent: MigrationAgent, accounts: Account[], mode: 'shadow' | 'live', now = Date.now(), fallbackReason?: string) {
   if (agent.archivedAt || agent.status === 'closed' || agent.labels['dsh.migration-successor']) return 'ineligible';
   const source = accounts.find(a => a.provider === agent.provider.split('/')[0]);
   if (!source?.live || !source.tier || !source.fiveHour || !source.weekly || agent.labels.role !== 'main' || !(agent.labels.need || agent.labels.issue)) return 'ineligible';
@@ -62,7 +64,10 @@ export async function migrate(port: MigrationPort, agent: MigrationAgent, accoun
     await port.notify('main_migration_planned', { ...result, toProvider: candidates[0]!.provider, shadow: true }); return 'shadow';
   }
   if (leaseActive(agent.labels['dsh.migration-lease'], now)) return 'locked';
-  const lease = `plugin:${now + 30 * 60_000}:${randomUUID()}`;
+  const switching = fallbackReason ? undefined : port.switching;
+  const lease = `plugin:${now + (switching ? SWITCH_TIMEOUT_MS : 0) + 30 * 60_000}:${randomUUID()}`;
+  let switchRecorded = false;
+  let fallback = fallbackReason;
   let acquired = false; let leaseAttempted = false; let lockReleased = false; let started = false; let releaseUncertain = false; let oldResume: boolean | undefined; let newId: string | undefined; let archived = false; let archiveUncertain = false; let review = false; let begun = false; let weeklyStopIssued = false; let creating = false; let inCreate = false; let pendingFailure: string | null = null;
   const moved: string[] = [];
   let successorAttempted = false;
@@ -72,13 +77,7 @@ export async function migrate(port: MigrationPort, agent: MigrationAgent, accoun
     catch (error) { await port.audit({ ...result, step: name, ok: false, elapsedMs: Date.now() - started }).catch(() => {}); throw error; }
   };
   const releaseOwn = async () => {
-    const current = await port.read(agent.id);
-    if (!current) throw Error('lease_unverified');
-    if (current.labels['dsh.migration-lease'] !== lease) throw Error('lease_conflict');
-    const released = `released:${Date.now()}`;
-    await port.update(agent.id, { 'dsh.migration-lease': released });
-    const confirmed = await port.read(agent.id);
-    if (!confirmed || confirmed.labels['dsh.migration-lease'] !== released) throw Error('lease_unverified');
+    await releaseMigrationLease(port, agent.id, lease);
     lockReleased = true;
   };
   try {
@@ -92,6 +91,24 @@ export async function migrate(port: MigrationPort, agent: MigrationAgent, accoun
     await port.journal.saveResume(agent.id, oldResume);
     await port.journal.markStarted(agent.id); started = true;
     await step('disable_auto_resume', () => port.setAutoResume(agent.id, false));
+    if (switching) {
+      const afterSeq = await switching.prepare(agent.id).catch(() => null);
+      if (afterSeq !== null) {
+        const current = await port.read(agent.id);
+        if (!current || current.archivedAt || current.provider !== agent.provider || current.labels['dsh.lb'] === 'manual' ||
+            current.labels['dsh.migration-lease'] !== lease) throw Error('source_unavailable');
+        const attempt = newSwitch(current, candidates[0]!.provider, afterSeq, Date.now());
+        await switching.save(agent.id, attempt);
+        switchRecorded = true;
+        const submission = await switching.submit(current, attempt).catch(() => undefined);
+        if (submission) await switching.save(agent.id, { ...attempt, submission });
+        await port.audit({ ...result, toProvider: attempt.toProvider, switchMessageId: attempt.messageId,
+          result: submission === 'queued' ? 'switch_queued' : submission === 'rejected' ? 'switch_rejected' : 'switch_submission_unknown' });
+        if (submission === 'queued') await announceQueuedSwitch(port, agent.id, attempt, reason);
+        return 'switch_pending';
+      }
+      fallback = 'switch_unavailable';
+    }
     if (!await step('stop', () => port.stop(agent, reason, () => { weeklyStopIssued = true; }))) throw Error('stop_unconfirmed');
     let chosen: Account | undefined;
     for (const candidate of candidates) {
@@ -127,10 +144,12 @@ export async function migrate(port: MigrationPort, agent: MigrationAgent, accoun
       if (original.archivedAt) archived = true;
       else throw Error('archive_failed');
     }
-    await port.audit({ ...result, newAgentId: newId, toProvider: chosen.provider, result: 'migrated' });
-    await port.notify('main_migrated', { ...result, newAgentId: newId, toProvider: chosen.provider });
+    const completion = { ...result, newAgentId: newId, toProvider: chosen.provider, method: 'new_session', ...(fallback && { fallbackReason: fallback }) };
+    await port.audit({ ...completion, result: 'migrated' });
+    await port.notify('main_migrated', completion);
     return 'migrated';
   } catch (error) {
+    if (switchRecorded) return 'switch_pending';
     let rollbackIncomplete = false;
     if (!archived && !archiveUncertain) {
       for (const id of moved) {
@@ -157,9 +176,9 @@ export async function migrate(port: MigrationPort, agent: MigrationAgent, accoun
     if (review && begun) { await port.journal.review(agent.id, failure).catch(() => {}); await port.update(agent.id, { 'dsh.migration-state': 'needs_review' }).catch(() => {}); }
     await port.audit({ ...result, result: failure });
     if (begun && !started && leaseAttempted && !review) { pendingFailure = failure; return failure; }
-    await port.notify('lb_exception', { ...result, reason: failure, trigger: reason, autoResume: oldResume ?? null }); return failure;
+    await port.notify('lb_exception', { ...result, reason: failure, trigger: reason, autoResume: oldResume ?? null, ...(fallback && { fallbackReason: fallback }) }); return failure;
   } finally {
-    if (begun && !review) {
+    if (begun && !review && !switchRecorded) {
       if (!started && leaseAttempted && !lockReleased) {
         try {
           const current = await port.read(agent.id);
