@@ -201,6 +201,13 @@ export function fixtureProvider(): ProviderRegistration {
               });
               return;
             }
+            const contextFixture = /^context-fixture:(\d+)$/.exec(text);
+            if (contextFixture) {
+              emit({
+                type: "session.usage", sessionId, turnId,
+                usage: { inputTokens: 1200, contextWindowUsedTokens: Number(contextFixture[1]), contextWindowMaxTokens: 1_000_000 },
+              });
+            }
             if (text === "todo") {
               // 任务概览联调：一条待办（含进行中）和一次上下文用量。
               emit({

@@ -233,6 +233,11 @@ export class RegistryService {
     return () => { this.viewListeners.delete(listener); };
   }
 
+  /** 其他需求关联过同一会话时，也能找到它已记录的门槛。 */
+  hasAlert(key: string): boolean {
+    return this.store.hasAlert(key);
+  }
+
   /**
    * 改写需求文件的 `alerts`（告警模块的已发送记录）。不改 `revision`；结果与原值相同时不写盘。
    * 需求文件不存在或损坏时抛错，调用方不要当作已记录。

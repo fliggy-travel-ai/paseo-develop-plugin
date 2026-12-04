@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { taskOverviewSessionFacts } from '../../../shared/task-overview.ts';
+import { deadline } from '../../core/hosts.ts';
 import { summarizeError } from '../../core/modules.ts';
 import { isMainInstance, mainOf, type Context, type Module } from '../types.ts';
-import { SessionFactsCollector, type SessionsPort, type TimelineEvent, type TimelineItemLike, type TrackedAgent } from './collector.ts';
+import { SessionFactsCollector, type SessionsPort, PROVIDER_REFRESH_MS, type TimelineEvent, type TimelineItemLike, type TrackedAgent } from './collector.ts';
 
 /**
  * `machine.json` 区块 `taskOverviewSessions`：
@@ -70,11 +71,23 @@ export function unavailableProviderIds(entries: readonly { provider: string; ena
 /** 用本机守护进程连接实现采集器端口。 */
 export function paseoSessionsPort(connection: Connection, hostId: () => Promise<string>): SessionsPort {
   const { paseo, client } = connection;
+  type Models = NonNullable<Awaited<ReturnType<typeof paseo.providers.listModels>>['models']>;
+  const catalogs = new Map<string, { expires: number; models: Promise<Models> }>();
   return {
     hostId,
     async unavailableProviders() {
       const { entries, compactSnapshot } = await client.getProvidersSnapshot();
       return unavailableProviderIds(compactSnapshot?.entries ?? entries);
+    },
+    async modelWindow(provider, model) {
+      let cached = catalogs.get(provider);
+      if (!cached || cached.expires <= Date.now()) {
+        const models = deadline(paseo.providers.listModels(provider), 2_000).then(result => result.models ?? [], () => []);
+        cached = { expires: Date.now() + PROVIDER_REFRESH_MS, models };
+        catalogs.set(provider, cached);
+      }
+      const models = await cached.models;
+      return (models.find(item => item.id === model) ?? models.find(item => item.aliases?.includes(model)))?.contextWindowMaxTokens;
     },
     async watchAgents(handlers) {
       const { subscription } = await paseo.agents.list({ subscribe: {}, includeBackground: false, filter: { includeArchived: false } });

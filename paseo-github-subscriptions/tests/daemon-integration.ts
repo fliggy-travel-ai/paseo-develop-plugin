@@ -258,6 +258,43 @@ try {
   await watchSubscription.release();
   record('任务概览订阅：真实 subscribe 推完第一份视图后保持打开，主会话用工具登记后收到第二次推送', { pushes: watchEvents.length });
 
+  const alertQueue = mainAgent.queue;
+  const contextAlerts = async () => (await userMessages(mainAgent.id)).filter(text => text.startsWith('【任务概览告警】'));
+  const refreshOverview = () => rpc('task-overview.view', { workspaceId: mainWorkspace.id });
+  const useContext = async (tokens: number) => {
+    await tracked.send(`context-fixture:${tokens}`);
+    await waitFor(async () => {
+      const reply = await rpc<SessionFactsReply>('task-overview.session-facts', { agentIds: [tracked.id] });
+      return reply.sessions[0]?.context.usedTokens === tokens;
+    }, `任务概览会话用量达到 ${tokens}`);
+    await refreshOverview();
+  };
+  await useContext(520_000);
+  const stopDispatch = await waitFor(async () => (await contextAlerts())[0], '520K 时主会话实收停派提醒');
+  assert.match(stopDispatch, /不再派新工单/);
+  assert.doesNotMatch(stopDispatch, /交接/);
+  await useContext(430_000);
+  await useContext(520_000);
+  assert.equal((await contextAlerts()).length, 1);
+
+  await mainAgent.send('hold-short');
+  await waitFor(async () => (await mainAgent.refresh())?.agent.status === 'running', '主会话运行中以保留下一条告警');
+  await useContext(800_000);
+  const pending = await waitFor(async () => (await alertQueue.list()).items.find(item => item.text.includes('达到窗口的 80%')), '80% 交接提醒已在主会话的实际队列');
+  assert.match(pending.text, /请在工单或阶段边界交接/);
+  const needAlertsPath = 'github-subscriptions/task-overview/needs/2643.json';
+  await waitFor(async () => {
+    const file = JSON.parse(await harness.readText(needAlertsPath)) as { alerts: Record<string, { queue?: { messageId: string } }> };
+    return file.alerts[`context:${tracked.id}:window:0.8`]?.queue?.messageId === pending.id;
+  }, '已持久化精确的排队消息编号');
+  await tracked.archive();
+  await waitFor(async () => !(await alertQueue.list()).items.some(item => item.id === pending.id), '归档后已撤回排队告警');
+  await writeFile(join(harness.base, 'work-main', 'hold-short.done'), '');
+  await waitFor(async () => (await mainAgent.refresh())?.agent.status === 'idle', '主会话结束保留轮次');
+  await refreshOverview();
+  assert.equal((await contextAlerts()).length, 1, '归档后的排队告警没有进入会话时间线');
+  record('上下文告警：百万窗口 520K 只提醒停派、回落再越过不重复，80% 的排队交接告警在来源归档后撤回');
+
   const pollAfterSubscribe = await pollNow();
   assert.equal(pollAfterSubscribe.subscriptions.length, 1);
   addComment();

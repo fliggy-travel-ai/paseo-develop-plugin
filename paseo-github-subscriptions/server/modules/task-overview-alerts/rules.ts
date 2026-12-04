@@ -1,17 +1,6 @@
-import type { AttentionItem, SessionCard, TaskOverviewNeedFile, TaskOverviewView } from '../../../shared/task-overview.ts';
-import { isRunningState, registeredNeedYou } from '../../../shared/task-overview-derive.ts';
+import type { AttentionItem, SessionCard, TaskOverviewNeedFile, TaskOverviewThresholds, TaskOverviewView } from '../../../shared/task-overview.ts';
+import { contextThresholds, isRunningState, registeredNeedYou } from '../../../shared/task-overview-derive.ts';
 
-/**
- * 任务概览告警规则（雏形第 4.2、4.4 节和细化文档的修改）。纯函数，时间由调用方传入。
- *
- * 告警记录存在需求文件的 `alerts` 中，键：
- * - `context:<会话>`：上下文达到阈值。占用回到阈值以下（`ok`）时清除，下次越过再发。上下文暂时未知时保留，不算恢复。
- * - `context-unknown:<会话>`：上下文未知且会话在运行、创建超过 `unknownReviewMinutes`。只提示一次，上下文有数字后清除。
- * - `stuck:<会话>`：卡住（运行中超过 `stuckMinutes` 没有活动）。不再卡住时清除。
- * - `need-you:<卡点键>`：主会话登记的「需要你」已语音播报。卡点解除时清除。
- *
- * 会话不在视图中时：视图是“部分数据”就保留记录（可能只是另一台主机读不到），否则清除。被接替和已归档的会话清除记录、不再告警。
- */
 export interface AlertSwitches {
   alertContext: boolean;
   alertStuck: boolean;
@@ -20,6 +9,8 @@ export interface AlertSwitches {
 export interface AlertCondition {
   key: string;
   agentId: string;
+  hostId: string;
+  context: boolean;
   /** 消息中的一行。 */
   line: string;
 }
@@ -40,29 +31,41 @@ function minutesSince(iso: string | null, nowMs: number): number | null {
 }
 
 /** 当前成立的告警条件。 */
-export function currentConditions(view: TaskOverviewView, switches: AlertSwitches, thresholds: { stuckMinutes: number; unknownReviewMinutes: number }, nowMs: number): AlertCondition[] {
+export function currentConditions(view: TaskOverviewView, switches: AlertSwitches, thresholds: Pick<TaskOverviewThresholds, 'smartZoneTokens' | 'contextWindowFraction' | 'unknownReviewMinutes' | 'stuckMinutes'>, nowMs: number): AlertCondition[] {
   if (view.status !== 'ok') return [];
   const conditions: AlertCondition[] = [];
   for (const card of view.sessions) {
-    if (card.lifecycle !== 'active' || card.agentId === view.mainAgentId) continue;
+    if (card.lifecycle !== 'active' || card.state === 'closed' || card.agentId === view.mainAgentId) continue;
     const name = sessionName(card, view);
     const context = card.context;
-    if (switches.alertContext && context.level === 'near') {
-      conditions.push({
-        key: `context:${card.agentId}`, agentId: card.agentId,
-        line: `${name}上下文 ${tokens(context.usedTokens)}${context.maxTokens ? `/${tokens(context.maxTokens)}` : ''} tokens（${SOURCE_LABELS[context.source] ?? context.source}），达到 ${tokens(context.thresholdTokens)}，请安排收尾或接班。`,
-      });
+    if (switches.alertContext && context.source !== 'unknown' && context.usedTokens !== undefined) {
+      const { window, noNewTicket } = contextThresholds(context, thresholds);
+      const usage = `${name}上下文 ${tokens(context.usedTokens)}${window !== null ? `/${tokens(context.maxTokens)}` : ''} tokens（${SOURCE_LABELS[context.source]}）`;
+      if (window !== null && context.usedTokens >= window) {
+        conditions.push({
+          key: `context:${card.agentId}:window:${thresholds.contextWindowFraction}`,
+          agentId: card.agentId, hostId: card.hostId, context: true,
+          line: `${usage}，达到窗口的 ${thresholds.contextWindowFraction * 100}%（${tokens(window)}），请在工单或阶段边界交接。`,
+        });
+      }
+      if (context.usedTokens >= noNewTicket) {
+        conditions.push({
+          key: `context:${card.agentId}:tokens:${noNewTicket}`,
+          agentId: card.agentId, hostId: card.hostId, context: true,
+          line: `${usage}，达到 ${tokens(noNewTicket)}，不再派新工单。${window === null ? '请在工单或阶段边界交接。' : ''}`,
+        });
+      }
     }
     if (switches.alertContext && context.level === 'unknown' && context.needsManualCheck && isRunningState(card.state)) {
       conditions.push({
-        key: `context-unknown:${card.agentId}`, agentId: card.agentId,
+        key: `context-unknown:${card.agentId}`, agentId: card.agentId, hostId: card.hostId, context: true,
         line: `${name}已运行超过 ${thresholds.unknownReviewMinutes} 分钟，上下文用量未知（${context.unknownReason === 'no-data' ? '暂无用量数据' : 'Provider 未报告'}），请人工核对。`,
       });
     }
     if (switches.alertStuck && card.state === 'stuck') {
       const minutes = minutesSince(card.lastActivityAt, nowMs);
       conditions.push({
-        key: `stuck:${card.agentId}`, agentId: card.agentId,
+        key: `stuck:${card.agentId}`, agentId: card.agentId, hostId: card.hostId, context: false,
         line: `${name}运行中，${minutes ?? `超过 ${thresholds.stuckMinutes}`} 分钟无活动，请检查是否卡住。`,
       });
     }
@@ -84,11 +87,11 @@ export function recoveredKeys(view: TaskOverviewView, alerts: TaskOverviewNeedFi
       if (!needYouKeys.has(subject)) removed.push(key);
       continue;
     }
-    if (kind !== 'context' && kind !== 'context-unknown' && kind !== 'stuck') continue;
+    if (kind !== 'context-unknown' && kind !== 'stuck') continue;
+    if (alerts[key]?.queue) continue;
     const card = cards.get(subject);
     if (!card) { if (!view.partial) removed.push(key); continue; }
-    if (card.lifecycle !== 'active') { removed.push(key); continue; }
-    if (kind === 'context' && card.context.level === 'ok') removed.push(key);
+    if (card.lifecycle !== 'active' || card.state === 'closed') { removed.push(key); continue; }
     if (kind === 'context-unknown' && card.context.source !== 'unknown') removed.push(key);
     if (kind === 'stuck' && card.state !== 'stuck') removed.push(key);
   }

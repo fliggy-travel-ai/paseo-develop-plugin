@@ -45,16 +45,32 @@ function view(file: TaskOverviewNeedFile, facts: TaskOverviewSessionFacts[], now
   });
 }
 
-function harness(options: { sendFails?: boolean; sendError?: string; announce?: boolean | 'unknown'; mainArchived?: boolean; writeFails?: boolean } = {}) {
-  let alerts: TaskOverviewNeedFile['alerts'] = {};
+function harness(options: { sendFails?: boolean; sendError?: string; announce?: boolean | 'unknown'; mainArchived?: boolean; writeFails?: boolean; queue?: boolean; initialAlerts?: TaskOverviewNeedFile['alerts'] } = {}) {
+  let alerts: TaskOverviewNeedFile['alerts'] = options.initialAlerts ?? {};
+  const statuses = new Map<string, { status: string; archivedAt?: string } | null>();
+  const queue = new Set<string>();
+  const withdrawals: string[] = [];
+  const reads: { agentId: string; hostId: string }[] = [];
   const sent: string[] = [];
   const spoken: string[] = [];
   let now = T0;
   let sendFails = options.sendFails ?? false;
   const port: AlertsPort = {
     now: () => now,
-    readSession: async () => ({ archivedAt: options.mainArchived ? '2026-12-01T00:00:00Z' : null }),
-    send: async (_agentId, text) => { sent.push(text); if (sendFails) throw new Error(options.sendError ?? 'Agent not found'); },
+    readSession: async (agentId, hostId) => {
+      reads.push({ agentId, hostId });
+      if (agentId === 'main-1' && options.mainArchived) return { status: 'closed', archivedAt: '2026-12-01T00:00:00Z' };
+      return statuses.has(agentId) ? statuses.get(agentId)! : { status: 'idle' };
+    },
+    send: async (_agentId, text, messageId, behavior) => {
+      sent.push(text);
+      if (options.queue && behavior === 'queue') queue.add(messageId);
+      if (sendFails) throw new Error(options.sendError ?? 'Agent not found');
+      return queue.has(messageId) ? { deliveryStatus: 'queued', messageId } : {};
+    },
+    queuedIds: async () => queue,
+    withdraw: async (_agentId, id) => { withdrawals.push(id); queue.delete(id); },
+    hasAlert: key => Boolean(alerts[key]),
     writeAlerts: async (_need, change) => { if (options.writeFails) throw new Error('磁盘已满'); alerts = change({ ...alerts }); return alerts; },
     announce: async id => {
       if (!options.announce) return 'skipped';
@@ -63,7 +79,7 @@ function harness(options: { sendFails?: boolean; sendError?: string; announce?: 
     },
     log: () => {},
   };
-  const runtime = new AlertsRuntime(port, { alertContext: true, alertStuck: true, needYouSpeech: true, stuckMinutes: 15, unknownReviewMinutes: 45 });
+  const runtime = new AlertsRuntime(port, { ...TASK_OVERVIEW_DEFAULTS, alertContext: true, alertStuck: true, needYouSpeech: true });
   const handle = async (facts: TaskOverviewSessionFacts[], fileOverrides: Partial<TaskOverviewNeedFile> = {}, partial = false) => {
     const file = needFile({ alerts, ...fileOverrides });
     await runtime.handle({ need: '2643', file, view: view(file, facts, now, partial) });
@@ -74,7 +90,7 @@ function harness(options: { sendFails?: boolean; sendError?: string; announce?: 
     for (let index = 0; index < times; index++) await runtime.handle({ need: '2643', file, view: view(file, facts, now) });
   };
   return {
-    runtime, sent, spoken, handle, handleStale,
+    runtime, sent, spoken, handle, handleStale, statuses, queue, withdrawals, reads,
     alerts: () => alerts,
     advance: (ms: number) => { now += ms; },
     setSendFails: (value: boolean) => { sendFails = value; },
@@ -85,22 +101,110 @@ test('上下文达到阈值：同一条件只发一次，消息写会话名称�
   const h = harness();
   await h.handle([fact('c1', { ...running(), ...near })]);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0]!, /「会话c1」（c1，本机）上下文 180k\/200k tokens（Provider 报告），达到 160k/);
-  assert.ok(h.alerts()['context:c1']);
+  assert.match(h.sent[0]!, /「会话c1」（c1，本机）上下文 180k\/200k tokens（Provider 报告），达到窗口的 80%（160k）/);
+  assert.ok(h.alerts()['context:c1:window:0.8']);
   await h.handle([fact('c1', { ...running(), ...near })]);
   await h.handle([fact('c1', { ...near })]);
   assert.equal(h.sent.length, 1, '条件持续时不重复');
 });
 
-test('恢复后清除记录，再越过时再发；上下文暂时未知不算恢复', async () => {
+test('上下文回落、未知、移出视图或归档后重新出现，同一门槛只提醒一次', async () => {
   const h = harness();
   await h.handle([fact('c1', { ...running(), ...near })]);
   await h.handle([fact('c1', { ...running() })]);
-  assert.ok(h.alerts()['context:c1'], '上下文未知（例如守护进程重启后）保留记录');
+  assert.ok(h.alerts()['context:c1:window:0.8'], '上下文未知（例如守护进程重启后）保留记录');
   await h.handle([fact('c1', { ...running(), ...ok })]);
-  assert.equal(h.alerts()['context:c1'], undefined, '回到阈值以下清除');
-  await h.handle([fact('c1', { ...running(), ...near })]);
+  assert.ok(h.alerts()['context:c1:window:0.8'], '回落后保留去重记录');
+  await h.handle([]);
+  await h.handle([fact('c1', { ...near, status: 'closed', archivedAt: new Date(T0).toISOString() })]);
+  const restarted = harness({ initialAlerts: h.alerts() });
+  await restarted.handle([fact('c1', { ...running(), ...near })]);
+  assert.equal(restarted.sent.length, 0, '插件重载和会话恢复不重发');
+  assert.equal(h.sent.length, 1);
+});
+
+test('大窗口先停派，到 80% 才提示交接；无窗口与输入估算在 500K 同时提醒', async () => {
+  const h = harness();
+  const large = (used: number) => fact('c1', { lastUsage: { contextWindowUsedTokens: used, contextWindowMaxTokens: 1_000_000 } });
+  await h.handle([large(499_999)]);
+  assert.equal(h.sent.length, 0);
+  await h.handle([large(500_000)]);
+  assert.match(h.sent[0]!, /不再派新工单/);
+  assert.doesNotMatch(h.sent[0]!, /交接/);
+  await h.handle([large(799_999)]);
+  assert.equal(h.sent.length, 1);
+  await h.handle([large(800_000)]);
+  assert.match(h.sent[1]!, /80%（800k），请在工单或阶段边界交接/);
+  assert.doesNotMatch(h.sent[1]!, /不再派/);
+  await h.handle([large(900_000)]);
   assert.equal(h.sent.length, 2);
+
+  for (const usage of [{ contextWindowUsedTokens: 500_000 }, { inputTokens: 500_000, contextWindowMaxTokens: 1_000_000 }]) {
+    const fallback = harness();
+    await fallback.handle([fact('c1', { lastUsage: usage })]);
+    assert.equal(fallback.sent.length, 1);
+    assert.match(fallback.sent[0]!, /500k.*不再派新工单。请在工单或阶段边界交接/);
+    assert.doesNotMatch(fallback.sent[0]!, /80%|1000k/);
+  }
+});
+
+test('归档与关闭会话不告警；跨主机的旧视图在投递前重读来源', async () => {
+  const h = harness();
+  const archivedAt = new Date(T0).toISOString();
+  await h.handle([fact('c1', { ...near, status: 'running', archivedAt }), fact('c2', { ...near, status: 'closed' })]);
+  assert.deepEqual(h.reads, [], '视图中的归档或关闭会话直接跳过');
+  const stale = { ...fact('c1', near), hostId: 'srv-remote' };
+  h.statuses.set('c1', { status: 'closed' });
+  await h.handle([stale]);
+  assert.deepEqual(h.reads.at(-1), { agentId: 'c1', hostId: 'srv-remote' });
+  assert.equal(h.sent.length, 0);
+  h.statuses.set('c1', null);
+  await h.handle([stale]);
+  assert.equal(h.sent.length, 0);
+  h.statuses.set('c1', { status: 'idle' });
+  h.statuses.set('main-1', { status: 'closed' });
+  await h.handle([stale]);
+  assert.equal(h.sent.length, 0);
+});
+
+test('归档后只撤回该来源的已排队消息；解除关联和重载后仍能按消息编号撤回', async () => {
+  const h = harness({ queue: true });
+  await h.handle([fact('c1', near), fact('c2', near)]);
+  const first = h.alerts()['context:c1:window:0.8']!.queue!;
+  const second = h.alerts()['context:c2:window:0.8']!.queue!;
+  const restarted = harness({ queue: true, initialAlerts: h.alerts() });
+  for (const id of [first.messageId, second.messageId, 'unrelated']) restarted.queue.add(id);
+  await restarted.handle([fact('c2', near)], { tickets: { t2: needFile().tickets.t2! } });
+  restarted.statuses.set('c1', { status: 'closed', archivedAt: new Date(T0).toISOString() });
+  await restarted.runtime.reconcileQueued({ id: 'c1', hostId: SELF });
+  assert.deepEqual(restarted.withdrawals, [first.messageId]);
+  assert.deepEqual([...restarted.queue], [second.messageId, 'unrelated']);
+  assert.ok(restarted.alerts()['context:c1:window:0.8']);
+  assert.equal(restarted.alerts()['context:c1:window:0.8']!.queue, undefined);
+  await restarted.runtime.reconcileQueued();
+  assert.deepEqual(restarted.withdrawals, [first.messageId]);
+});
+
+test('发送超时后，仍能按请求的消息编号撤回迟到的排队告警', async () => {
+  const h = harness({ queue: true, sendFails: true, sendError: 'timeout' });
+  await h.handle([fact('c1', near)]);
+  const id = h.alerts()['context:c1:window:0.8']!.queue!.messageId;
+  h.queue.delete(id);
+  await h.runtime.reconcileQueued();
+  assert.ok(h.alerts()['context:c1:window:0.8']!.queue);
+  h.queue.add(id);
+  h.statuses.set('c1', { status: 'closed' });
+  await h.runtime.reconcileQueued();
+  assert.deepEqual(h.withdrawals, [id]);
+});
+
+test('同一主机并行推导两个关联同一会话的需求，只发送一次相同门槛', async () => {
+  const h = harness();
+  const first = needFile();
+  const second = needFile({ need: '181' });
+  const child = fact('c1', near);
+  await Promise.all([first, second].map(file => h.runtime.handle({ need: file.need, file, view: view(file, [child]) })));
+  assert.equal(h.sent.length, 1);
 });
 
 test('上下文未知：本轮运行超过 unknownReviewMinutes 才提示一次人工检查；有数字后清除', async () => {
@@ -157,8 +261,8 @@ test('发送明确失败不记为已发，下次推导再试；主会话已归�
   h.setSendFails(false);
   await h.handle([fact('c1', { ...running(), ...near })]);
   assert.equal(h.sent.length, 2);
-  assert.ok(h.alerts()['context:c1']);
-  assert.equal(h.alerts()['context:c1']!.outcome, undefined);
+  assert.ok(h.alerts()['context:c1:window:0.8']);
+  assert.equal(h.alerts()['context:c1:window:0.8']!.outcome, undefined);
 
   const archived = harness({ mainArchived: true });
   await archived.handle([fact('c1', { ...running(), ...near })]);
@@ -170,7 +274,7 @@ test('发送超时按结果未知：记为已尝试，不自动重发', async ()
   const h = harness({ sendFails: true, sendError: '来源主机响应超时' });
   await h.handle([fact('c1', { ...running(), ...near })]);
   assert.equal(h.sent.length, 1);
-  assert.equal(h.alerts()['context:c1']!.outcome, 'unknown');
+  assert.equal(h.alerts()['context:c1:window:0.8']!.outcome, 'unknown');
   await h.handle([fact('c1', { ...running(), ...near })]);
   assert.equal(h.sent.length, 1, '结果未知时不重发');
 });

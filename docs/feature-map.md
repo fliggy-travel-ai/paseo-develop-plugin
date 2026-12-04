@@ -235,7 +235,7 @@
 
 ## `taskOverview.sessions` · 任务概览会话事实
 
-- **功能**　为主会话侧栏提供子会话状态、待办和上下文数据。收到时间线回退事件后，重新读取剩余时间线。
+- **功能**　为主会话侧栏提供子会话状态、待办和上下文数据。窗口上限优先读最近一次用量，其次查 Provider 模型目录。收到时间线回退事件后，重新读取剩余时间线。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/task-overview-sessions/index.ts)。
 - **测试**　`task-overview-sessions.test.ts`。
 - **真机**　用 `task_overview_get` 比对不同主机的子会话与 Paseo 会话状态、待办和上下文。
@@ -253,9 +253,9 @@
 
 ## `taskOverview.alerts` · 任务概览告警
 
-- **功能**　将工单的「需要你」投到人工待办，并向主会话发送带会话定位及处理动作的告警。
+- **功能**　将工单的「需要你」投到人工待办。向主会话提示上下文停派和交接门槛，按会话与门槛去重；来源会话归档或关闭时撤回仍在队列中的告警。
 - **代码**　[模块](../paseo-github-subscriptions/server/modules/task-overview-alerts/index.ts)。
 - **测试**　`task-overview-alerts.test.ts`、`task-overview.test.ts`。
-- **真机**　登记测试工单的人工卡点后解除，检查待办、语音与标题栏数字。用测试阈值确认上下文告警只发送一次。
+- **真机**　登记测试工单的人工卡点后解除，检查待办、语音与标题栏数字。用测试会话核对停派、交接、再次越线去重和归档后撤回队列项。
 - **配置**　默认开。使用 `taskOverview` 的上下文告警阈值。
 - **已知问题**　投递结果未知时保留待办并避免重复提醒。

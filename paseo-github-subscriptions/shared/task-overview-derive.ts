@@ -89,6 +89,17 @@ export function isRunningState(state: SessionState): boolean {
   return state === 'running' || state === 'stuck';
 }
 
+/** 交接和停派各有门槛；只有 Provider 报告的窗口占用可以按窗口比例判断。 */
+export function contextThresholds(
+  context: Pick<ContextView, 'source' | 'maxTokens'>,
+  thresholds: Pick<TaskOverviewThresholds, 'smartZoneTokens' | 'contextWindowFraction'>,
+) {
+  const window = context.source === 'provider' && context.maxTokens !== undefined
+    ? Math.ceil(context.maxTokens * thresholds.contextWindowFraction)
+    : null;
+  return { window, noNewTicket: thresholds.smartZoneTokens };
+}
+
 /**
  * 上下文阈值：阈值取 smart zone 和“窗口上限 × 比例”中较小的一个。`estimate-input` 没有窗口上限，只用 smart zone。
  * 上下文未知且当前这一轮已运行超过 `unknownReviewMinutes` 时，`needsManualCheck` 为 true。
@@ -110,8 +121,8 @@ export function contextLevel(
       needsManualCheck: turnStarted !== null && nowMs - turnStarted >= thresholds.unknownReviewMinutes * MINUTE,
     };
   }
-  const windowLimit = source === 'provider' && maxTokens ? Math.floor(maxTokens * thresholds.contextWindowFraction) : Number.POSITIVE_INFINITY;
-  const thresholdTokens = Math.min(thresholds.smartZoneTokens, windowLimit);
+  const { window, noNewTicket } = contextThresholds(facts.context, thresholds);
+  const thresholdTokens = Math.min(noNewTicket, window ?? noNewTicket);
   return {
     source,
     usedTokens,

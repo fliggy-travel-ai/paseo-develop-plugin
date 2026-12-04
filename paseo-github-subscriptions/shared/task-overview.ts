@@ -371,12 +371,14 @@ export type TaskOverviewEvent = z.infer<typeof TaskOverviewEventSchema>;
 /** `task_overview_update` 的去重记录。 */
 export const RecentOpSchema = z.object({ opId: z.string(), at: z.string(), revision: z.number().int().nonnegative(), result: z.string() });
 
-/** 已发出的告警（工单 5）：同一条件持续时不重复，条件消失后删除。键由告警模块自定。 */
+/** 任务概览告警的去重记录。上下文门槛的记录保留到需求数据到期。 */
 export const AlertRecordSchema = z.object({
   firstAt: z.string(),
   notifiedAt: z.string(),
   /** sent：确认已发出或已播放；unknown：回执未知（超时等），记为已尝试，不再自动重发，只留在人工待办里。缺省按 sent。 */
   outcome: z.enum(['sent', 'unknown']).optional(),
+  /** 只保留仍可能排队的上下文告警，以及撤回所需的来源和接收者。 */
+  queue: z.object({ sourceHostId: z.string(), sourceAgentId: z.string(), recipientId: z.string(), messageId: z.string() }).optional(),
 });
 
 export const TaskOverviewNeedFileSchema = z.object({

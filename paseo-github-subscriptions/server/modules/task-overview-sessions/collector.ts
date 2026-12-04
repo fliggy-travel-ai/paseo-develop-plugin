@@ -78,6 +78,7 @@ export interface SessionsPort {
   hostId(): Promise<string>;
   /** 本机已停用或不可用的 Provider 编号。读不到时抛错。 */
   unavailableProviders(): Promise<ReadonlySet<string>>;
+  modelWindow(provider: string, model: string): Promise<number | undefined>;
   /** 订阅本机会话列表：先给一次全量，之后给增删。返回取消函数。 */
   watchAgents(handlers: {
     snapshot(agents: TrackedAgent[]): void;
@@ -191,10 +192,12 @@ const later = (a: string | null, b: string | null): string | null => (!a ? b : !
  * unknown 时区分原因：有用量记录但没有 token 数为 not-reported（Provider 不报告用量）；
  * 没有用量记录为 no-data（本轮结束前暂时没有数据，例如守护进程重启后）。
  */
-export function contextOf(usage: TrackedAgent['lastUsage']): SessionContext {
+export function contextOf(usage: TrackedAgent['lastUsage'], modelWindow?: number): SessionContext {
   if (usage?.contextWindowUsedTokens !== undefined && usage.contextWindowUsedTokens >= 0) {
+    const reported = usage.contextWindowMaxTokens;
+    const maxTokens = reported !== undefined && Number.isFinite(reported) && reported > 0 ? reported : modelWindow;
     return { source: 'provider', usedTokens: usage.contextWindowUsedTokens,
-      ...(usage.contextWindowMaxTokens && usage.contextWindowMaxTokens > 0 ? { maxTokens: usage.contextWindowMaxTokens } : {}) };
+      ...(maxTokens !== undefined && Number.isFinite(maxTokens) && maxTokens > 0 ? { maxTokens } : {}) };
   }
   if (usage?.inputTokens !== undefined && usage.inputTokens >= 0) return { source: 'estimate-input', usedTokens: usage.inputTokens };
   return { source: 'unknown', unknownReason: usage ? 'not-reported' : 'no-data' };
@@ -210,7 +213,7 @@ export function isWorking(agent: Pick<TrackedAgent, 'status' | 'activeTurn'>): b
 }
 
 /** 由会话快照和时间线缓存组成会话事实。 */
-export function buildSessionFacts(agent: TrackedAgent, cache: TimelineCache | undefined, input: { hostId: string; nowIso: string; tracked: boolean; providerUnavailable?: boolean }): TaskOverviewSessionFacts {
+export function buildSessionFacts(agent: TrackedAgent, cache: TimelineCache | undefined, input: { hostId: string; nowIso: string; tracked: boolean; providerUnavailable?: boolean; modelWindow?: number }): TaskOverviewSessionFacts {
   const pending = agent.pendingPermissions ?? [];
   const toPending = (request: (typeof pending)[number]) => ({ id: request.id, title: [...(request.title || request.name || '待处理请求')].slice(0, 120).join('') });
   let lastActivityAt: string | null;
@@ -239,7 +242,7 @@ export function buildSessionFacts(agent: TrackedAgent, cache: TimelineCache | un
     lastReply: cache?.lastReply ?? null,
     failureStreak: cache?.failureStreak ?? null,
     compactions: [...(cache?.compactions ?? [])],
-    context: contextOf(agent.lastUsage),
+    context: contextOf(agent.lastUsage, input.modelWindow),
     collectedAt: input.nowIso,
     ...(input.providerUnavailable ? { providerUnavailable: true } : {}),
   };
@@ -420,14 +423,17 @@ export class SessionFactsCollector {
     const hostId = this.hostIdValue ?? 'local';
     found.sort((a, b) => a.id.localeCompare(b.id));
     missing.sort();
-    return {
-      hostId,
-      collectedAt: nowIso,
-      sessions: found.map(agent => buildSessionFacts(agent, this.cache.get(agent.id), {
-        hostId, nowIso, tracked: this.tracked.has(agent.id) && !this.tracked.get(agent.id)!.dead, providerUnavailable: this.providerUnavailable(agent, nowMs),
-      })),
-      missing,
-    };
+    const sessions = await Promise.all(found.map(async agent => {
+      const providerUnavailable = this.providerUnavailable(agent, nowMs);
+      const context = contextOf(agent.lastUsage);
+      const modelWindow = !providerUnavailable && isLive(agent) && agent.model && context.source === 'provider' && context.maxTokens === undefined
+        ? await this.port.modelWindow(agent.provider, agent.model)
+        : undefined;
+      return buildSessionFacts(agent, this.cache.get(agent.id), {
+        hostId, nowIso, tracked: this.tracked.has(agent.id) && !this.tracked.get(agent.id)!.dead, providerUnavailable, modelWindow,
+      });
+    }));
+    return { hostId, collectedAt: nowIso, sessions, missing };
   }
 
   /** 一轮结束：读尾部 1 页，记下最后一条回复的第一段。 */
