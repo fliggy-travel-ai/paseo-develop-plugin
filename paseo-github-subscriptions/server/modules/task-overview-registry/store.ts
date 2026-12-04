@@ -95,6 +95,11 @@ export class NeedStore {
   }
 
   /** 最近一次成功读写的内容（不读盘）。 */
+  hasAlert(key: string): boolean {
+    for (const file of this.cache.values()) if (file.alerts[key]) return true;
+    return false;
+  }
+
   cached(need: string): TaskOverviewNeedFile | undefined {
     return this.cache.get(need);
   }

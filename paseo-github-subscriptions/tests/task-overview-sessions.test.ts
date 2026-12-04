@@ -44,10 +44,17 @@ class FakePort implements SessionsPort {
   /** Provider 快照中已停用或不可用的 Provider。 */
   unavailable = new Set<string>();
   providersError: Error | null = null;
+  modelWindows = new Map<string, number>();
+  modelReads: string[] = [];
   /** 会话编号 → 读时间线时抛出的报错。 */
   failing = new Map<string, string>();
   async hostId() { return 'srv_test'; }
   async unavailableProviders() { if (this.providersError) throw this.providersError; return this.unavailable; }
+  async modelWindow(provider: string, model: string) {
+    const key = `${provider}:${model}`;
+    this.modelReads.push(key);
+    return this.modelWindows.get(key);
+  }
   async watchAgents(handlers: Parameters<SessionsPort['watchAgents']>[0]) { this.handlers = handlers; return () => { this.watchStopped = true; }; }
   async fetchAgent(id: string) { return this.stored.get(id) ?? null; }
   subscribeTimeline(id: string, handler: (event: TimelineEvent) => void) {
@@ -80,6 +87,29 @@ async function started(agents: TrackedAgent[], maxSubscriptions = 60, setup?: (p
   return { port, collector, logs };
 }
 const one = async (collector: SessionFactsCollector, id: string) => (await collector.facts({ agentIds: [id] })).sessions[0]!;
+
+test('上下文窗口优先用会话报告；仅 Provider 报告的占用可用模型窗口补齐', async () => {
+  const rows = [
+    agent('estimate', { lastUsage: { inputTokens: 520_000, contextWindowMaxTokens: 900_000 } }),
+    agent('provided', { lastUsage: { contextWindowUsedTokens: 530_000, contextWindowMaxTokens: 900_000 } }),
+    agent('lookup', { lastUsage: { contextWindowUsedTokens: 550_000 } }),
+    agent('no-window', { model: 'other', lastUsage: { contextWindowUsedTokens: 550_000 } }),
+  ];
+  const { collector, port } = await started(rows, 60, port => { port.modelWindows.set('claude:m', 1_000_000); });
+  try {
+    const { sessions } = await collector.facts({ agentIds: rows.map(row => row.id) });
+    const contexts = Object.fromEntries(sessions.map(fact => [fact.agentId, fact.context]));
+    assert.deepEqual(contexts, {
+      estimate: { source: 'estimate-input', usedTokens: 520_000 },
+      lookup: { source: 'provider', usedTokens: 550_000, maxTokens: 1_000_000 },
+      'no-window': { source: 'provider', usedTokens: 550_000 },
+      provided: { source: 'provider', usedTokens: 530_000, maxTokens: 900_000 },
+    });
+    assert.deepEqual(port.modelReads.sort(), ['claude:m', 'claude:other']);
+  } finally {
+    await collector.stop();
+  }
+});
 
 test('跟踪带 need 或 issue 标签的本机活动会话；归档、关闭、内部和没有标签的不跟踪', async () => {
   const { collector } = await started([

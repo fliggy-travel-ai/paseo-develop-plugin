@@ -132,7 +132,7 @@ node scripts/configure-provider-defaults.mjs
 | 字段 | 默认 | 含义 |
 |---|---|---|
 | `stuckMinutes` | 15 | 运行中会话多少分钟没有活动算卡住 |
-| `smartZoneTokens` | 500000 | smart zone 的 token 数 |
+| `smartZoneTokens` | 500000 | 停派新工单门槛；窗口未知或按输入估算时也用于交接 |
 | `contextWindowFraction` | 0.8 | 已知窗口上限时，占用达到上限的这个比例也算接近 smart zone |
 | `unknownReviewMinutes` | 45 | 上下文未知的会话运行超过这个时间，提示人工检查 |
 | `loopFailedCalls` | 3 | 同名工具连续失败且错误相同的次数 |
