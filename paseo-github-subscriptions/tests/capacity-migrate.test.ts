@@ -1,4 +1,10 @@
 import { test } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MigrationJournal } from '../server/modules/capacity/journal.ts';
+import { reconcileSwitch, type ProviderSwitchPort } from '../server/modules/capacity/provider-switch.ts';
+import { providerSwitchPort } from '../server/modules/capacity/daemon-migration.ts';
 import { strict as assert } from 'node:assert';
 import { migrate, leaseActive, type MigrationPort, type MigrationAgent } from '../server/modules/capacity/migrate.ts';
 import { calculate } from '../server/modules/capacity/model.ts';
@@ -223,4 +229,146 @@ test('1808 新会话在归档原会话前已出错：不归档原会话，回滚
   assert.equal(result, 'operation_failed');
   assert.equal(f.calls.includes('archive:old'), false); assert.ok(f.calls.includes('archive:new')); assert.ok(f.calls.includes('lb_exception')); assert.equal(f.resume(), true);
   assert.equal(f.agents.get('child')!.labels['paseo.parent-agent-id'], 'old', '子会话改挂已回滚');
+});
+
+async function switchingFixture(t: { after(cleanup: () => Promise<void>): void }) {
+  const f = fixture();
+  const directory = await mkdtemp(join(tmpdir(), 'switch-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'switches.json');
+  const journal = new MigrationJournal(path);
+  f.port.journal = journal;
+  f.agent.pendingPermissions = [{ kind: 'question' }];
+  const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+  f.port.notify = async (event, data) => { events.push({ event, data }); };
+  let status: Awaited<ReturnType<ProviderSwitchPort['inspect']>> = 'queued';
+  const switchPort: ProviderSwitchPort = {
+    prepare: async () => 10,
+    save: (id, attempt) => journal.saveSwitch(id, attempt),
+    submit: async (_agent, attempt) => {
+      assert.equal(journal.get('old')?.switch?.messageId, attempt.messageId);
+      assert.equal(attempt.waitingForAnswer, true);
+      return 'queued';
+    },
+    inspect: async () => status,
+    withdraw: async (_id, messageId) => {
+      assert.equal(messageId, journal.get('old')?.switch?.messageId);
+      f.calls.push('withdraw');
+      status = 'missing';
+      return 'withdrawn';
+    },
+  };
+  f.port.switching = switchPort;
+  const accounts = [account('claude-1', 0), account('claude-2', 100)];
+  const start = () => migrate(f.port, f.agent, accounts, 'live', now);
+  return { ...f, journal, path, start, events, accounts, switchPort, status(value: typeof status) { status = value; } };
+}
+
+test('待答时先记请求并排队，插件重启后以当前同一会话切换完成', async t => {
+  const f = await switchingFixture(t);
+  assert.equal(await f.start(), 'switch_pending');
+  assert.deepEqual(f.events.map(x => x.event), ['main_switch_queued']);
+  assert.equal(f.events[0]?.data.waitingForAnswer, true);
+  assert.equal(f.calls.some(call => /^(create|archive):/.test(call)), false);
+
+  const resumed = new MigrationJournal(f.path);
+  await resumed.load();
+  const record = resumed.get('old')!;
+  assert.equal((await reconcileSwitch(f.port, resumed, 'old', record, f.accounts, 'live')).kind, 'pending');
+  f.status('committed');
+  assert.equal((await reconcileSwitch(f.port, resumed, 'old', record, f.accounts, 'live')).kind, 'completed');
+  assert.equal(f.events.at(-1)?.event, 'main_provider_switched');
+  assert.equal(f.events.at(-1)?.data.method, 'provider_switch');
+  assert.equal(f.events.at(-1)?.data.newAgentId, 'old');
+  assert.equal(f.agents.get('child')?.labels['paseo.parent-agent-id'], 'old');
+  assert.equal(f.resume(), true);
+  assert.equal(resumed.get('old'), undefined);
+});
+
+test('额度恢复或用户撤销时取消这一条切换，不新建会话', async t => {
+  for (const cause of ['recovered', 'manual', 'user_withdrew'] as const) {
+    const f = await switchingFixture(t);
+    assert.equal(await f.start(), 'switch_pending');
+    const record = f.journal.get('old')!;
+    if (cause === 'recovered') f.accounts[0]!.fiveHour!.remainingPct = 1;
+    else if (cause === 'manual') f.agent.labels['dsh.lb'] = 'manual';
+    else f.status('missing');
+    assert.deepEqual(await reconcileSwitch(f.port, f.journal, 'old', record, f.accounts, 'live', record.switch!.deadline + 1), { kind: 'cancelled' });
+    assert.equal(f.calls.includes('withdraw'), cause !== 'user_withdrew');
+    assert.equal(f.events.at(-1)?.event, 'main_switch_cancelled');
+    assert.equal(f.events.at(-1)?.data.reason, cause);
+    assert.equal(f.calls.some(call => /^(create|archive):/.test(call)), false);
+    assert.equal(f.journal.get('old'), undefined);
+  }
+});
+
+test('排队超时或失败须先撤回，拒绝须确认队列和切换标记，才可改走新建', async t => {
+  for (const state of ['timeout', 'failed', 'rejected'] as const) {
+    const f = await switchingFixture(t);
+    if (state === 'rejected') f.switchPort.submit = async () => 'rejected';
+    assert.equal(await f.start(), 'switch_pending');
+    if (state === 'failed') f.status('held');
+    if (state === 'rejected') f.status('missing');
+
+    const record = f.journal.get('old')!;
+    const result = await reconcileSwitch(f.port, f.journal, 'old', record, f.accounts, 'live', record.switch!.deadline + 1);
+    assert.deepEqual(result, { kind: 'fallback', reason: `switch_${state}` });
+    assert.equal(f.calls.includes('withdraw'), state !== 'rejected');
+    if (result.kind !== 'fallback') assert.fail('待处理的回退记录');
+    assert.equal(await migrate(f.port, f.agent, f.accounts, 'live', now, result.reason), 'migrated');
+    assert.equal(f.events.at(-1)?.data.method, 'new_session');
+    assert.equal(f.events.at(-1)?.data.fallbackReason, `switch_${state}`);
+  }
+});
+
+test('正在派发或提交未知时保留待审，不新建会话', async t => {
+  for (const state of ['dispatching', 'unknown'] as const) {
+    const f = await switchingFixture(t);
+    f.switchPort.submit = async () => { throw Error('连接断开'); };
+    assert.equal(await f.start(), 'switch_pending');
+    const record = f.journal.get('old')!;
+    f.status(state);
+    assert.equal((await reconcileSwitch(f.port, f.journal, 'old', record, f.accounts, 'live', record.switch!.deadline + 1)).kind, 'review');
+    assert.equal(f.calls.includes('withdraw'), false);
+    assert.equal(f.journal.get('old')?.state, 'needs_review');
+    assert.equal(f.events.at(-1)?.event, 'lb_exception');
+  }
+});
+
+test('守护进程核验 Provider、切换标记及与请求关联的首次用户消息', async t => {
+  const f = await switchingFixture(t);
+  assert.equal(await f.start(), 'switch_pending');
+  const attempt = f.journal.get('old')!.switch!;
+  let provider = 'claude-2';
+  let promptId = 'another-message';
+  const queue: unknown[] = [];
+  const client = {
+    listAgentQueue: async () => ({ held: false, items: queue }),
+    fetchAgent: async () => ({ agent: { provider } }),
+    fetchAgentTimeline: async () => ({
+      entries: [
+        { seqStart: 11, seqEnd: 11, item: { type: 'provider_switch', fromProvider: 'claude-1', toProvider: 'claude-2' } },
+        { seqStart: 12, seqEnd: 12, item: { type: 'user_message', clientMessageId: promptId } },
+      ],
+    }),
+  };
+  const port = providerSwitchPort(client as never, f.journal);
+  assert.equal(await port.inspect('old', attempt), 'unknown');
+  promptId = attempt.messageId;
+  assert.equal(await port.inspect('old', attempt), 'committed');
+  provider = 'claude-1';
+  assert.equal(await port.inspect('old', attempt), 'unknown');
+});
+
+test('撤回时已开始派发则继续读回，随后确认同一会话切换', async t => {
+  const f = await switchingFixture(t);
+  assert.equal(await f.start(), 'switch_pending');
+  const record = f.journal.get('old')!;
+  f.switchPort.withdraw = async () => 'already_dispatching';
+  assert.equal((await reconcileSwitch(f.port, f.journal, 'old', record, f.accounts, 'live', record.switch!.deadline)).kind, 'pending');
+  assert.equal(f.journal.get('old')?.switch?.withdrawal, 'timeout');
+  f.status('committed');
+  assert.equal((await reconcileSwitch(f.port, f.journal, 'old', f.journal.get('old')!, f.accounts, 'live')).kind, 'completed');
+  assert.equal(f.events.at(-1)?.event, 'main_provider_switched');
+  assert.equal(f.calls.some(call => call.startsWith('create:')), false);
 });

@@ -1,7 +1,8 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { QueuedSwitchSchema, type QueuedSwitch } from './provider-switch.ts';
 
-export interface MigrationRecord { state: 'in_progress' | 'needs_review'; autoResume?: boolean; reason?: string; trigger?: string; phase?: 'locking' | 'started'; lease?: string }
+export interface MigrationRecord { state: 'in_progress' | 'needs_review'; autoResume?: boolean; reason?: string; trigger?: string; phase?: 'locking' | 'started'; lease?: string; switch?: QueuedSwitch }
 /** 迁移开始前落盘；中断和结果不明的记录保留到人工核查。 */
 export class MigrationJournal {
   private records: Record<string, MigrationRecord> = {};
@@ -15,7 +16,8 @@ export class MigrationJournal {
       const loaded: Record<string, MigrationRecord> = {};
       for (const [id, record] of Object.entries(value)) {
         if (!record || typeof record !== 'object' || !['in_progress', 'needs_review'].includes((record as MigrationRecord).state)) throw Error('迁移记录格式无效');
-        loaded[id] = record as MigrationRecord;
+        const entry = record as MigrationRecord;
+        loaded[id] = entry.switch === undefined ? entry : { ...entry, switch: QueuedSwitchSchema.parse(entry.switch) };
       }
       this.records = loaded;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -34,6 +36,7 @@ export class MigrationJournal {
   begin(id: string, lease: string, trigger: string) { return this.change(next => { if (next[id]) throw Error('needs_review'); next[id] = { state: 'in_progress', phase: 'locking', lease, trigger }; }); }
   markStarted(id: string) { return this.change(next => { if (!next[id]) throw Error('missing_journal'); next[id] = { ...next[id], phase: 'started' }; }); }
   saveResume(id: string, autoResume: boolean) { return this.change(next => { if (!next[id]) throw Error('missing_journal'); next[id] = { ...next[id], autoResume }; }); }
+  saveSwitch(id: string, attempt: QueuedSwitch) { return this.change(next => { if (!next[id]) throw Error('missing_journal'); next[id] = { ...next[id], switch: attempt }; }); }
   review(id: string, reason: string) { return this.change(next => { next[id] = { ...next[id], state: 'needs_review', reason }; }); }
   finish(id: string) { return this.change(next => { delete next[id]; }); }
   async verifyMissing(id: string) { const records = JSON.parse(await readFile(this.path, 'utf8')) as Record<string, MigrationRecord>; return !(id in records); }

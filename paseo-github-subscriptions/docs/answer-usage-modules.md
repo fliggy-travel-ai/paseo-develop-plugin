@@ -102,7 +102,7 @@
   - 不发给自己：事件来自幕僚长会话自己时只记录；合并通知去掉幕僚长自己的成员。非主会话的事件沿用现有规则只记录。
   - 失败：找不到目标会话、连不上目标主机或读不到列表时，已知没有发送，引擎按原规则退避重试。发送本身报错时结果未知（可能已经送达）：不重发，事件移出队列，`events.jsonl` 写 `delivery-unknown`。两种情况都计入连续失败告警。
   - 送达时 `events.jsonl` 的 `delivered` 记 `channel: paseo-agent`、`targetAgentId`、`targetServerId`。
-  - 主会话收尾（`main_finalized`）、换号（`main_migrated`、`main_migration_planned`）和换号异常（`lb_exception`）通知同样走这个通道，摘要行用中文事件名；发送报错同样不重发（审计记 `delivery-unknown`）。容量（`capacity`）约每 9 分钟一条、负载较大，这个通道下只记录不发送（审计记 `recorded-only`），幕僚长派发前用 `capacity.snapshot` 实时查。送达后审计记 `delivered`。这些事件不计入升级通知的连续失败告警，按所属模块单独计数（见「主会话收尾与容量」）。
+  - 主会话收尾（`main_finalized`）、换号（`main_switch_queued`、`main_switch_cancelled`、`main_provider_switched`、`main_migrated`、`main_migration_planned`）和换号异常（`lb_exception`）通知同样走这个通道，摘要行用中文事件名；发送报错同样不重发（审计记 `delivery-unknown`）。容量（`capacity`）约每 9 分钟一条、负载较大，这个通道下只记录不发送（审计记 `recorded-only`），幕僚长派发前用 `capacity.snapshot` 实时查。送达后审计记 `delivered`。这些事件不计入升级通知的连续失败告警，按所属模块单独计数（见「主会话收尾与容量」）。
   - 编辑面板不显示 webhook 设置，改为“通知对象：幕僚长会话”卡片（见下面“编辑面板”）。`escalation.snapshot` 的 `channel` 是当前通道，`target` 是当前解析到的幕僚长会话（`found`、`agentId`、`title`、所在主机 `host`、标签条件，读不到时 `error` 写原因），每次读取快照时重查；webhook 通道 `target` 为 null。“发测试通知”（RPC `escalation.test-webhook`）在这个通道下排队发给幕僚长，摘要第一项是“测试”。
 - **webhook**：地址和鉴权头只从环境变量或 macOS Keychain 读取，服务名写在 `machine.json` 的 `escalation.webhook`（`urlEnv`/`authEnv`，或 `urlService`/`authService`/`account`）。仓库里没有地址、凭据和服务名。旧插件的服务名写在旧源码 `server/webhook.ts` 里，迁移时抄到 `machine.json`。额度报警 webhook 的凭据：环境变量 `QUOTA_WEBHOOK_URL`/`QUOTA_WEBHOOK_KEY`、`~/.config/dsh/quota-webhook.json`，或 `quotaAlerts.fileDirectory`（目录里 `url` 和 `key` 两个文件）。
 - **投递失败告警**：同一投递目标（webhook 按地址和鉴权头的指纹区分，幕僚长会话通道按通道区分）连续 3 次投递失败后，`escalation.snapshot` 的 `error` 写出原因，控制台显示“升级通知异常”提示条，模块状态仍是运行中。HTTP 401 或 403 时写“Webhook 鉴权被拒绝（HTTP 401），已连续 N 次投递失败，请在升级通知中更换鉴权信息”；其他状态码或没有响应时写“Webhook 已连续 N 次投递失败（最近一次：HTTP 500 或网络错误）”。幕僚长会话通道写“升级通知已连续 N 次投递失败（最近一次：找不到幕僚长会话或发给幕僚长会话失败）”。N 随后续失败增加。第一次达到 3 次时写一行插件日志，之后不再每次写；日志和提示不含地址、鉴权头和事件内容。下一次投递成功、测试通知发送成功或在面板中更换 webhook 后，告警自动消失。升级通知开关关闭时快照不显示告警；在面板中关闭升级通知时清除告警，重新打开后从 0 开始计数。webhook 通道只计 POST 的结果：读不到凭据由面板的 webhook 状态显示，不计数；插件停止打断的请求也不计数。计数只在内存中，重载后从 0 开始：重载时引擎丢弃启动前的积压，问题还在时新事件很快再次达到 3 次。
@@ -141,6 +141,10 @@
 - 同主机表 `comparison.rows` 包含 Provider、排名、原因、两个窗口余量和速率差距。只在可核实的 Claude 账号上计算容量。其他 Provider 显示未纳入模型。比较总数按底层账号去重。
 - 已启用容量模块时，每 10 分钟复用读到的报告记录采样。冷启动用窗口平均速度，观测足够后用同一窗口内的回归速度。有效相邻读数用 EWMA 更新账号的背景、负载和周折算。采样每日日志保留 8 天，目录上限 20 MiB。损坏时保留文件并继续使用旧算法。可运行 `node --experimental-strip-types scripts/capacity-fit.ts <采样目录>` 离线拟合阶段系数并对比留出误差，工具不修改配置。可运行 `node --experimental-strip-types scripts/capacity-replay.ts <迁移日志> <含时区起点> <不含的终点>` 对账历史结果。
 - 真机读回先确认两机安装提交和模块健康。只有 `comparison.complete` 为真、比较总容量大于零、三种场景和五账号排序复验通过，才将主宿主启用为 `stage`。另一台主机的容量模块关闭时，在隔离守护进程读回新字段。详细公式和回放边界见[容量方案](../../plans/143-capacity-by-stage.md)。
+
+Paseo 0.19.0 支持原地切换。插件在 `capacity/migrations-state.json` 保存消息 ID 和截止时间，再把切换加入守护进程队列。会话待答时保留原 Provider，发送 `main_switch_queued` 告知等待答复。读回目标 Provider、切换标记和对应的首条提示后发送 `main_provider_switched`，`method` 为 `provider_switch`，新旧会话 ID 相同。交接最多包括最近 80 条时间线和 100,000 字符，当前决定以需求单为准。
+
+原账号额度恢复时，插件撤回仍排队的切换。用户可在 Paseo 消息队列中撤回该条消息，或将会话标为 `dsh.lb=manual` 停止自动换号。撤回回执使用 `main_switch_cancelled`。两小时仍未生效，或确定切换被拒或派发失败时，插件确认消息已撤回或未入队且源 Provider 未切换，再走新建接任，通知标记 `method: new_session` 和回退原因。宿主不支持切换时直接走新建。已派发但结果未知时，保留待审记录并通知，不重复派发。解除待审前先核对切换标记和队列。降级到不识别原地切换记录的插件提交前，先完成或撤回本插件发出的所有排队切换。
 
 余量变化至少间隔五分钟通知总控，每六小时发送一次心跳。收尾、容量、迁移及异常事件跟随升级通知的投递通道（`escalation.channel`）：`paseo-agent` 时排队发给幕僚长会话（容量事件只记录不发送），`webhook` 时发到 `escalation.webhook`。这些事件不受升级通知页面开关控制，审计在各模块目录的 `notification-events.jsonl`。
 

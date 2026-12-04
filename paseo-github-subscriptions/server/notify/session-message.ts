@@ -7,6 +7,7 @@ const EVENT_NAMES: Record<EventName, string> = {
   asked: '提问', answered: '已答复', user_reply: '用户回复', turn_end: '本轮结束', idle: '空闲', error: '错误',
   bg_cmd_done: '命令执行结束', background_resumed: '后台续跑结束', subagent_done: '子会话结束',
   new_project: '新项目', new_workspace: '新工作区', test: '测试', main_finalized: '主会话收尾',
+  main_switch_queued: '主会话切换已排队', main_switch_cancelled: '主会话切换已撤回', main_provider_switched: '主会话原地切换完成',
   main_migration_planned: '主会话换号计划', main_migrated: '主会话换号', lb_exception: '换号异常', capacity: '容量',
   host_compatibility: '宿主 Paseo 兼容性告警',
 };
@@ -98,16 +99,27 @@ function memberMessage(notice: Notice, options: MessageOptions): string {
     case 'host_compatibility':
       instruction = `宿主 ${inline(data.previousVersion)} → ${inline(data.hostVersion)}，插件 SDK ${inline(data.sdkVersion)} · ${data.protocolFailure ? '发现协议校验失败 · ' : ''}请核对本机额度、跨主机额度和会话事件的协议兼容性`;
       break;
+    case 'main_switch_queued':
+    case 'main_switch_cancelled':
+    case 'main_provider_switched':
     case 'main_migration_planned':
     case 'main_migrated':
     case 'lb_exception': {
       const providers = [inline(data.fromProvider), inline(data.toProvider)].filter(Boolean).join(' → ');
-      const action = notice.event === 'main_migrated' ? '请更新巡检名单和工单'
-        : notice.event === 'main_migration_planned' || data.shadow === true ? '请记录本次试算'
+      const cancelled: Record<string, string> = {
+        recovered: '原账号额度已恢复', manual: '用户改为手动换号', disabled: '自动换号已停用', user_withdrew: '排队请求已撤销',
+      };
+      const action = notice.event === 'main_switch_queued' ? (data.waitingForAnswer === true ? '等提问答复后生效' : '等守护进程执行')
+        : notice.event === 'main_switch_cancelled' ? (cancelled[inline(data.reason)] ?? '请核对原会话')
+          : notice.event === 'main_provider_switched' ? '请按同一会话读回并核对需求单'
+            : notice.event === 'main_migrated' ? (data.fallbackReason ? '回退到新建会话并接任，请更新巡检名单和工单'
+              : data.method === 'new_session' ? '新建会话接任，请更新巡检名单和工单' : '请更新巡检名单和工单')
+              : notice.event === 'main_migration_planned' || data.shadow === true ? '请记录本次试算'
           : data.reason === 'manual' ? '请核对额度并请示用户'
-            : data.reason === 'recovery_failed' ? '请检查插件日志' : '请读回迁移状态与审计，再按异常原因处理';
+            : data.reason === 'recovery_failed' ? '请检查插件日志'
+              : data.fallbackUnavailable === true ? '切换未生效，当前无法安全新建接任' : '请读回迁移状态与审计，再按异常原因处理';
       instruction = [providers, action].filter(Boolean).join(' · ');
-      metadata = { oldAgentId: data.oldAgentId, newAgentId: data.newAgentId, reason: data.reason, shadow: data.shadow === true ? true : undefined, correlationKey: correlation };
+      metadata = { oldAgentId: data.oldAgentId, newAgentId: data.newAgentId, reason: data.reason, method: data.method, fallbackReason: data.fallbackReason, switchMessageId: data.switchMessageId, shadow: data.shadow === true ? true : undefined, correlationKey: correlation };
       break;
     }
     case 'new_project':
